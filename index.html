@@ -1380,6 +1380,14 @@
               class="w-full px-3 py-2 border rounded-lg bg-white focus:ring-2 focus:ring-violet-500"
             >
           </div>
+          <div id="pg-benefit-amount-row" class="sm:col-span-2" hidden>
+            <label for="pg-benefit-amount" class="block font-semibold text-violet-950 mb-1">Business Benefit Amount (&#8377;)</label>
+            <div class="grid grid-cols-2 gap-2">
+              <input id="pg-benefit-amount" type="text" inputmode="decimal" pattern="([0-9]{1,13}|[0-9]{1,2}(,[0-9]{2}){0,4},[0-9]{3})(\.[0-9]{1,2})?" title="Enter rupees with up to two decimal places" placeholder="e.g. 2,50,000" class="min-w-0 w-full px-3 py-2 border rounded-lg bg-white" disabled>
+              <input id="pg-benefit-amount-preview" type="text" aria-label="Formatted Program business benefit amount" class="min-w-0 w-full px-3 py-2 border rounded-lg bg-slate-50" readonly>
+            </div>
+            <p class="mt-1 text-slate-600">Optional manual amount. The Program card shows the Initiative total separately.</p>
+          </div>
         </div>
 
         <div>
@@ -1711,6 +1719,13 @@
             <div class="sm:col-span-2">
               <label class="block font-semibold text-indigo-950 mb-1">Business Benefit (Text Description) *</label>
               <input type="text" id="p-business-benefit" required placeholder="e.g. Reduces average checkout TAT to < 45 seconds, improving billing throughput by 15%" class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white">
+            </div>
+            <div id="p-benefit-amount-row" class="sm:col-span-2" hidden>
+              <label for="p-benefit-amount" class="block font-semibold text-indigo-950 mb-1">Business Benefit Amount (&#8377;)</label>
+              <div class="grid grid-cols-2 gap-2">
+                <input id="p-benefit-amount" type="text" inputmode="decimal" pattern="([0-9]{1,13}|[0-9]{1,2}(,[0-9]{2}){0,4},[0-9]{3})(\.[0-9]{1,2})?" title="Enter rupees with up to two decimal places" placeholder="e.g. 2,50,000" class="min-w-0 w-full px-3 py-2 border rounded-lg bg-white" disabled>
+                <input id="p-benefit-amount-preview" type="text" aria-label="Formatted Initiative business benefit amount" class="min-w-0 w-full px-3 py-2 border rounded-lg bg-slate-50" readonly>
+              </div>
             </div>
           </div>
           <div class="milestone-modal-actions pt-4 border-t flex justify-end gap-2">
@@ -3636,6 +3651,8 @@
         businessBenefit:
           row.business_benefit || '',
 
+        businessBenefitAmount: row.business_benefit_amount,
+
         status:
           row.program_status || '',
 
@@ -3739,6 +3756,8 @@
 
         businessBenefit:
           row.business_benefit || '',
+
+        businessBenefitAmount: row.business_benefit_amount,
 
         collapsed:
           deliveryStateBeforeReload.initiativeCollapsed.has(Number(row.id))
@@ -8011,6 +8030,100 @@
     read(id) { return this.pack([...document.getElementById(id).selectedOptions].map(option => option.value)); }
   };
 
+  const businessBenefitAmount = {
+    heading: 'Business Benefit Amount (INR)',
+    formatter: new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }),
+    importValue(value) {
+      if (value == null || String(value).trim() === '') return null;
+      const text = String(value).trim();
+      const raw = this.raw(text);
+      if (!/^[0-9]{1,13}(?:\.[0-9]{1,2})?$/.test(raw) || (text.includes(',') &&
+          text !== this.group(raw) && !/^[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?$/.test(text))) {
+        throw new Error('Business Benefit Amount (INR) must be a nonnegative amount in rupees with up to 13 digits and two decimal places. Do not use K, Lakhs or Cr.');
+      }
+      return Number(raw);
+    },
+    importPayload(row, prefix = '') {
+      const value = this.importValue(row[prefix + this.heading]);
+      return value === null ? {} : { business_benefit_amount: value };
+    },
+    raw(value) { return String(value ?? '').replace(/,/g, ''); },
+    group(value) {
+      const [whole, fraction] = value.split('.');
+      return whole.replace(/\B(?=(?:[0-9]{2})*[0-9]{3}$)/g, ',') + (fraction === undefined ? '' : `.${fraction}`);
+    },
+    groupInput(input) {
+      const raw = this.raw(input.value);
+      if (!/^[0-9]{1,13}(?:\.[0-9]{0,2})?$/.test(raw)) return;
+      const grouped = this.group(raw);
+      if (grouped === input.value) return;
+      const remaining = this.raw(input.value.slice(input.selectionStart)).length;
+      input.value = grouped;
+      let caret = grouped.length;
+      for (let count = 0; count < remaining && caret > 0;) {
+        if (grouped[--caret] !== ',') count++;
+      }
+      if (caret > 0 && grouped[caret - 1] === ',') caret--;
+      input.setSelectionRange(caret, caret);
+    },
+    sync(prefix) {
+      const input = document.getElementById(`${prefix}-benefit-amount`);
+      const quantitative = impactSelections.values(impactSelections.read(`${prefix}-measurable-impact`)).includes('Quantitative');
+      document.getElementById(`${prefix}-benefit-amount-row`).hidden = !quantitative;
+      input.disabled = !quantitative;
+      let formatted = '';
+      if (quantitative && input.value && input.validity.valid) {
+        const rupees = Number(this.raw(input.value));
+        const [divisor, suffix] = rupees >= 1e7 ? [1e7, ' Cr'] : rupees >= 1e5 ? [1e5, ' Lakhs'] : rupees >= 1e3 ? [1e3, 'K'] : [1, ''];
+        formatted = `\u20b9${this.formatter.format(rupees / divisor)}${suffix}`;
+      }
+      document.getElementById(`${prefix}-benefit-amount-preview`).value = formatted;
+      return input;
+    },
+    restore(prefix, amount) {
+      document.getElementById(`${prefix}-benefit-amount`).value = this.group(this.raw(amount));
+      this.sync(prefix);
+    },
+    payload(input, previousAmount) {
+      const value = input.disabled ? null : this.raw(input.value) || null;
+      return value !== null || previousAmount != null ? { business_benefit_amount: value } : {};
+    },
+    toPaise(amount) {
+      const raw = this.raw(amount);
+      if (!/^[0-9]+(?:\.[0-9]{1,2})?$/.test(raw)) return null;
+      const [whole, fraction = ''] = raw.split('.');
+      return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
+    },
+    initiativeTotals(initiatives) {
+      const totals = new Map();
+      for (const initiative of initiatives) {
+        if (!initiative.programId || ['archived', 'deleted'].includes(String(initiative.recordStatus ?? '').trim().toLowerCase())) continue;
+        const amount = this.toPaise(initiative.businessBenefitAmount);
+        if (amount === null) continue;
+        const programId = Number(initiative.programId);
+        totals.set(programId, (totals.get(programId) ?? 0n) + amount);
+      }
+      return totals;
+    },
+    cardAmount(paise, label = '') {
+      if (paise == null) return '';
+      const fraction = paise % 100n;
+      const rupees = this.group(String(paise / 100n));
+      return `<span class="font-semibold">${label ? `${label}: ` : ''}&#8377;${rupees}${fraction ? `.${String(fraction).padStart(2, '0')}` : ''}</span>`;
+    },
+    programCardAmounts(program, totals) {
+      return this.cardAmount(this.toPaise(program.businessBenefitAmount), 'Manual amount')
+        + this.cardAmount(totals.get(Number(program.id)), 'Initiative total');
+    }
+  };
+  for (const prefix of ['pg', 'p']) {
+    document.getElementById(`${prefix}-measurable-impact`).addEventListener('change', () => businessBenefitAmount.sync(prefix));
+    document.getElementById(`${prefix}-benefit-amount`).addEventListener('input', event => {
+      businessBenefitAmount.groupInput(event.currentTarget);
+      businessBenefitAmount.sync(prefix);
+    });
+  }
+
   const engineerAssignments = {
     users: [],
     fields: ['functional_engineer_id', 'technical_engineer_id'],
@@ -8263,6 +8376,7 @@
     const impactRecord = programs.find(item => String(item.id) === String(editId));
     impactSelections.restore('pg-impact-category', impactRecord?.impactCategory || '');
     impactSelections.restore('pg-measurable-impact', impactRecord?.measurableImpact || 'Qualitative');
+    businessBenefitAmount.restore('pg', impactRecord?.businessBenefitAmount);
 
     const modal =
       document.getElementById(
@@ -8370,7 +8484,11 @@
       effectiveProgramEndDate
     );
 
+    const benefitAmountInput = businessBenefitAmount.sync('pg');
+    if (!benefitAmountInput.reportValidity()) return;
+
     const databaseRecord = {
+      ...businessBenefitAmount.payload(benefitAmountInput, programs.find(item => String(item.id) === String(programId))?.businessBenefitAmount),
       ...engineerAssignments.payload('pg', programs.find(item => String(item.id) === String(programId))),
       purpose: document.getElementById('pg-purpose').value.trim() || null,
       program_name:
@@ -9433,7 +9551,7 @@
                 <div class="bg-white/10 p-2.5 min-w-0"><div class="text-[9px] uppercase text-amber-100">Impact Category</div><div data-card-impact-field="impactCategory" class="text-xs font-semibold mt-0.5 break-words" style="overflow-wrap:anywhere">${escapeHtml(impactSelections.display(p.impactCategory))}</div></div>
                 <div class="bg-white/10 p-2.5 min-w-0"><div class="text-[9px] uppercase text-amber-100">Measurable</div><div data-card-impact-field="measurableImpact" class="text-xs font-medium mt-0.5 break-words" style="overflow-wrap:anywhere">${escapeHtml(impactSelections.display(p.measurableImpact))}</div></div>
                 </div>
-                <div class="bg-white/10 p-2.5"><div class="text-[9px] uppercase text-amber-100">Business Benefit</div><div class="text-xs mt-0.5 break-words leading-relaxed">${p.businessBenefit || '-'}</div></div>
+                <div class="bg-white/10 p-2.5"><div class="text-[9px] uppercase text-amber-100">Business Benefit</div><div class="text-xs mt-0.5 break-words leading-relaxed">${p.businessBenefit || '-'}</div><div class="text-xs empty:hidden mt-0.5">${businessBenefitAmount.cardAmount(businessBenefitAmount.toPaise(p.businessBenefitAmount))}</div></div>
               </div>
     
 
@@ -12018,8 +12136,8 @@
 
   function entityExportRows(view) {
     const value = item => item ?? '';
-    if (view === 'programs') return programs.map(p => [value(p.name),value(p.purpose),value(p.owner),value(p.assignedTo),value(p.vertical),value(p.startDate),value(p.targetEndDate),value(p.revisedStartDate),value(p.revisedEndDate),value(p.actualEndDate),value(p.impactCategory),value(p.measurableImpact),value(p.businessBenefit)]);
-    if (view === 'initiatives') return projects.map(i => [value(programs.find(p=>Number(p.id)===Number(i.programId))?.name),value(i.name),value(i.description),value(i.type),value(i.crNo),value(i.vertical),value(i.deliveryMethod),value(i.businessOwner),value(i.assignedTo),value(i.startDate),value(i.targetEndDate),value(i.revisedStartDate),value(i.revisedEndDate),value(i.actualEndDate),value(i.impactCategory),value(i.measurableImpact),value(i.businessBenefit)]);
+    if (view === 'programs') return programs.map(p => [value(p.name),value(p.purpose),value(p.owner),value(p.assignedTo),value(p.vertical),value(p.startDate),value(p.targetEndDate),value(p.revisedStartDate),value(p.revisedEndDate),value(p.actualEndDate),value(p.impactCategory),value(p.measurableImpact),value(p.businessBenefit),'','',value(p.businessBenefitAmount)]);
+    if (view === 'initiatives') return projects.map(i => [value(programs.find(p=>Number(p.id)===Number(i.programId))?.name),value(i.name),value(i.description),value(i.type),value(i.crNo),value(i.vertical),value(i.deliveryMethod),value(i.businessOwner),value(i.assignedTo),value(i.startDate),value(i.targetEndDate),value(i.revisedStartDate),value(i.revisedEndDate),value(i.actualEndDate),value(i.impactCategory),value(i.measurableImpact),value(i.businessBenefit),'','',value(i.businessBenefitAmount)]);
     return projects.flatMap(i => (i.tracks||[]).map(t => [value(i.name),value(t.name),value(t.displayOrder)]));
   }
 
@@ -12079,7 +12197,7 @@
       const name=String(row['Program Name*']||'').trim(); if(!name) throw new Error('Program Name is required.');
       const sequence_no=await getNextProgramSequence();
       const start=normalizeExcelDate(row['Start Date']), end=normalizeExcelDate(row['Target End Date']), actual=normalizeExcelDate(row['Actual End Date']);
-      const {error}=await supabaseClient.from('programs').insert({...engineerAssignments.importPayload(row),sequence_no,program_name:name,purpose:row.Purpose||null,program_owner:row['Program Owner']||null,assigned_to:row['Program Assigned To']||null,vertical:row['Vertical*']||null,start_date:start||null,target_end_date:end||null,revised_start_date:normalizeExcelDate(row['Revised Start Date'])||null,revised_end_date:normalizeExcelDate(row['Revised End Date'])||null,actual_end_date:actual||null,impact_category:row['Impact Category']||null,measurable_impact:row['Measurable Impact']||null,business_benefit:row['Business Benefit']||null,program_status:evaluateProjectStatus(name,normalizeExcelDate(row['Revised Start Date'])||start,getEffectiveEndDate(end,normalizeExcelDate(row['Revised End Date'])),actual),is_active:true,updated_at:new Date().toISOString()});
+      const {error}=await supabaseClient.from('programs').insert({...businessBenefitAmount.importPayload(row),...engineerAssignments.importPayload(row),sequence_no,program_name:name,purpose:row.Purpose||null,program_owner:row['Program Owner']||null,assigned_to:row['Program Assigned To']||null,vertical:row['Vertical*']||null,start_date:start||null,target_end_date:end||null,revised_start_date:normalizeExcelDate(row['Revised Start Date'])||null,revised_end_date:normalizeExcelDate(row['Revised End Date'])||null,actual_end_date:actual||null,impact_category:row['Impact Category']||null,measurable_impact:row['Measurable Impact']||null,business_benefit:row['Business Benefit']||null,program_status:evaluateProjectStatus(name,normalizeExcelDate(row['Revised Start Date'])||start,getEffectiveEndDate(end,normalizeExcelDate(row['Revised End Date'])),actual),is_active:true,updated_at:new Date().toISOString()});
       if(error) throw error;
     }
   }
@@ -12100,7 +12218,7 @@
       const name=String(row['Initiative Name*']||'').trim(); if(!name) throw new Error('Initiative Name is required.');
       const programName=String(row['Program Name']||'').trim().toLowerCase(); const program=programs.find(p=>String(p.name).trim().toLowerCase()===programName);
       const sequence_no=await getNextInitiativeSequence(); const start=normalizeExcelDate(row['Start Date']), end=normalizeExcelDate(row['Target End Date']), actual=normalizeExcelDate(row['Actual End Date']);
-      const {error}=await supabaseClient.from('initiatives').insert({...engineerAssignments.importPayload(row,'',null,true),sequence_no,program_id:program?.id||null,title:name,description:row.Description||null,initiative_type:row['Type*']||null,cr_no:row['CR No']||null,vertical:row['Vertical*']||null,delivery_method:row['Delivery Method*']||'Waterfall',business_owner:row['Business Owner*']||null,assigned_to:row['Assigned To*']||null,start_date:start||null,target_end_date:end||null,revised_start_date:normalizeExcelDate(row['Revised Start Date'])||null,revised_end_date:normalizeExcelDate(row['Revised End Date'])||null,actual_end_date:actual||null,impact_category:row['Impact Category*']||null,measurable_impact:row['Measurable Impact*']||null,business_benefit:row['Business Benefit*']||null,initiative_status:evaluateProjectStatus(name,normalizeExcelDate(row['Revised Start Date'])||start,getEffectiveEndDate(end,normalizeExcelDate(row['Revised End Date'])),actual),record_status:'active',updated_at:new Date().toISOString()});
+      const {error}=await supabaseClient.from('initiatives').insert({...businessBenefitAmount.importPayload(row),...engineerAssignments.importPayload(row,'',null,true),sequence_no,program_id:program?.id||null,title:name,description:row.Description||null,initiative_type:row['Type*']||null,cr_no:row['CR No']||null,vertical:row['Vertical*']||null,delivery_method:row['Delivery Method*']||'Waterfall',business_owner:row['Business Owner*']||null,assigned_to:row['Assigned To*']||null,start_date:start||null,target_end_date:end||null,revised_start_date:normalizeExcelDate(row['Revised Start Date'])||null,revised_end_date:normalizeExcelDate(row['Revised End Date'])||null,actual_end_date:actual||null,impact_category:row['Impact Category*']||null,measurable_impact:row['Measurable Impact*']||null,business_benefit:row['Business Benefit*']||null,initiative_status:evaluateProjectStatus(name,normalizeExcelDate(row['Revised Start Date'])||start,getEffectiveEndDate(end,normalizeExcelDate(row['Revised End Date'])),actual),record_status:'active',updated_at:new Date().toISOString()});
       if(error) throw error;
     }
     if (verticalValidationFailures.length) alert(formatInitiativeVerticalValidationSummary(validRows.length, verticalValidationFailures));
@@ -12232,6 +12350,8 @@
         .sort(
           sortNewestCreatedFirst
         );
+
+    const benefitTotals = businessBenefitAmount.initiativeTotals(allowedProjects);
 
     /*
       Apply search and filters to the complete
@@ -12822,6 +12942,7 @@
                       '-'
                   )}
                 </div>
+                <div class="flex flex-wrap gap-x-3 gap-y-1 text-xs empty:hidden mt-0.5">${businessBenefitAmount.programCardAmounts(program, benefitTotals)}</div>
               </div>
             </div>
           </div>
@@ -13184,6 +13305,7 @@
     const impactRecord = projects.find(item => String(item.id) === String(editId));
     impactSelections.restore('p-impact-category', impactRecord?.impactCategory || '');
     impactSelections.restore('p-measurable-impact', impactRecord?.measurableImpact || '');
+    businessBenefitAmount.restore('p', impactRecord?.businessBenefitAmount);
     document
       .getElementById(
         'project-modal'
@@ -13397,7 +13519,11 @@
         effectiveEndDate
       );
 
+    const benefitAmountInput = businessBenefitAmount.sync('p');
+    if (!benefitAmountInput.reportValidity()) return;
+
     const databaseRecord = {
+      ...businessBenefitAmount.payload(benefitAmountInput, existingProject?.businessBenefitAmount),
       ...engineerAssignments.payload('p', existingProject, true),
       description: document.getElementById('p-description').value.trim() || null,
       program_id:
@@ -14754,7 +14880,8 @@
       'Milestoner Owner', 'Dependency', 'Days', 'Milestone Start Date',
       'Completion Date', 'Program Functional Engineer ID', 'Program Technical Engineer ID',
       'Initiative Functional Engineer ID', 'Initiative Technical Engineer ID',
-      'Milestone Planner Type ID', 'Milestone Remarks', 'Milestone Revision History'
+      'Milestone Planner Type ID', 'Milestone Remarks', 'Milestone Revision History',
+      'Program ' + businessBenefitAmount.heading, 'Initiative ' + businessBenefitAmount.heading
     ];
   }
 
@@ -14862,7 +14989,10 @@
       const program=programs.find(item=>item.name===row[0]);
       const initiative=projects.find(item=>item.name===row[headers.indexOf('Initiative Name*')]&&String(item.programId||'')===String(program?.id||''));
       const milestone=(initiative?.milestones||[]).find(item=>String(item.id)===String(row[headers.indexOf('Milestone ID')]));
-      return [...row,...engineerAssignments.fields.map(field=>program?.[field]??''),...engineerAssignments.fields.map(field=>initiative?.[field]??''),milestone?.plannerTypeId||'',milestone?.milestoneRemarks||'',milestone?.remarks||''];
+      const exported = [...row,...engineerAssignments.fields.map(field=>program?.[field]??''),...engineerAssignments.fields.map(field=>initiative?.[field]??''),milestone?.plannerTypeId||'',milestone?.milestoneRemarks||'',milestone?.remarks||''];
+      exported[headers.length - 2] = quote(program?.businessBenefitAmount);
+      exported[headers.length - 1] = quote(initiative?.businessBenefitAmount);
+      return exported;
     });
     const sheet = XLSX.utils.aoa_to_sheet([headers, ...engineerRows]);
     sheet['!cols'] = headers.map(header => ({ wch: Math.max(16, Math.min(32, header.length + 4)) }));
@@ -14932,7 +15062,7 @@
 
       rows.forEach((row, index) => {
         const excelRow = index + 2;
-        try { engineerAssignments.importPayload(row,'Program '); engineerAssignments.importPayload(row,'Initiative '); }
+        try { engineerAssignments.importPayload(row,'Program '); engineerAssignments.importPayload(row,'Initiative '); businessBenefitAmount.importPayload(row,'Program '); businessBenefitAmount.importPayload(row,'Initiative '); }
         catch(error) { errors.push(`Row ${excelRow}: ${error.message}`); }
         const programName = String(row['Program Name'] || '').trim();
         const initiativeName = String(row['Initiative Name*'] || '').trim();
@@ -14989,6 +15119,7 @@
             if (!programsByKey.has(item.programKey)) {
               const { data, error } = await supabaseClient.from('programs').insert({
                 ...engineerAssignments.importPayload(item.row,'Program '),
+                ...businessBenefitAmount.importPayload(item.row,'Program '),
                 program_name: item.programName,
                 purpose: item.row['Program Purpose'] || null,
                 program_owner: item.row['Program Owner'] || null,
@@ -15019,6 +15150,7 @@
             const actualEndDate = normalizeExcelDate(item.row['Initiative Actual End Date']);
             const { data, error } = await supabaseClient.from('initiatives').insert({
               ...engineerAssignments.importPayload(item.row,'Initiative ',null,true),
+              ...businessBenefitAmount.importPayload(item.row,'Initiative '),
               sequence_no: nextInitiativeSequence++,
               program_id: programId,
               title: item.initiativeName,
@@ -15102,8 +15234,8 @@
 
   function deliveryWorkbookHeaders() {
     return {
-      programs: ['Program Name*', 'Purpose', 'Program Owner', 'Program Assigned To', 'Vertical*', 'Start Date', 'Target End Date', 'Revised End Date', 'Revised Start Date', 'Actual End Date', 'Impact Category', 'Measurable Impact', 'Business Benefit','Functional Engineer ID','Technical Engineer ID'],
-      initiatives: ['Program Name', 'Initiative Name*', 'Description', 'Type*', 'CR No', 'Vertical*', 'Delivery Method*', 'Business Owner*', 'Assigned To*', 'Start Date', 'Target End Date', 'Revised End Date', 'Revised Start Date', 'Actual End Date', 'Impact Category*', 'Measurable Impact*', 'Business Benefit*','Functional Engineer ID','Technical Engineer ID'],
+      programs: ['Program Name*', 'Purpose', 'Program Owner', 'Program Assigned To', 'Vertical*', 'Start Date', 'Target End Date', 'Revised End Date', 'Revised Start Date', 'Actual End Date', 'Impact Category', 'Measurable Impact', 'Business Benefit','Functional Engineer ID','Technical Engineer ID',businessBenefitAmount.heading],
+      initiatives: ['Program Name', 'Initiative Name*', 'Description', 'Type*', 'CR No', 'Vertical*', 'Delivery Method*', 'Business Owner*', 'Assigned To*', 'Start Date', 'Target End Date', 'Revised End Date', 'Revised Start Date', 'Actual End Date', 'Impact Category*', 'Measurable Impact*', 'Business Benefit*','Functional Engineer ID','Technical Engineer ID',businessBenefitAmount.heading],
       tracks: ['Initiative Name*', 'Track Name*', 'Display Order'],
       milestones: ['Initiative Name*', 'Track Name', 'Track - User Story*', 'Milestone - Actions*', 'Milestoner Owner*', 'Dependency', 'Days', 'Start Date', 'Completion Date', 'Program Name', 'Milestone Planner Type ID', 'Remarks', 'Revision History', 'Milestone ID', 'Schedule Mode', 'Reference Milestone ID', 'Reference Date Type', 'Reference Offset (Working Days)']
     };
@@ -15129,12 +15261,12 @@
     const value = item => item ?? '';
 
     XLSX.utils.book_append_sheet(workbook, deliverySheet(
-      programs.filter(program => !selection || selection.programs.has(String(program.id))).map(program => [value(program.id),value(program.name), value(program.purpose), value(program.owner), value(program.assignedTo), value(program.vertical), value(program.startDate), value(program.targetEndDate), value(program.revisedEndDate), value(program.revisedStartDate), value(program.actualEndDate), value(program.impactCategory), value(program.measurableImpact), value(program.businessBenefit),value(program.functional_engineer_id),value(program.technical_engineer_id)]),
+      programs.filter(program => !selection || selection.programs.has(String(program.id))).map(program => [value(program.id),value(program.name), value(program.purpose), value(program.owner), value(program.assignedTo), value(program.vertical), value(program.startDate), value(program.targetEndDate), value(program.revisedEndDate), value(program.revisedStartDate), value(program.actualEndDate), value(program.impactCategory), value(program.measurableImpact), value(program.businessBenefit),value(program.functional_engineer_id),value(program.technical_engineer_id),value(program.businessBenefitAmount)]),
       headers.programs
     ), 'Programs');
 
     XLSX.utils.book_append_sheet(workbook, deliverySheet(
-      projects.filter(initiative => !selection || selection.initiatives.has(String(initiative.id))).map(initiative => [value(initiative.id),value(programs.find(program => Number(program.id) === Number(initiative.programId))?.name), value(initiative.name), value(initiative.description), value(initiative.type), value(initiative.crNo), value(initiative.vertical), value(initiative.deliveryMethod), value(initiative.businessOwner), value(initiative.assignedTo), value(initiative.startDate), value(initiative.targetEndDate), value(initiative.revisedEndDate), value(initiative.revisedStartDate), value(initiative.actualEndDate), value(initiative.impactCategory), value(initiative.measurableImpact), value(initiative.businessBenefit),value(initiative.functional_engineer_id),value(initiative.technical_engineer_id)]),
+      projects.filter(initiative => !selection || selection.initiatives.has(String(initiative.id))).map(initiative => [value(initiative.id),value(programs.find(program => Number(program.id) === Number(initiative.programId))?.name), value(initiative.name), value(initiative.description), value(initiative.type), value(initiative.crNo), value(initiative.vertical), value(initiative.deliveryMethod), value(initiative.businessOwner), value(initiative.assignedTo), value(initiative.startDate), value(initiative.targetEndDate), value(initiative.revisedEndDate), value(initiative.revisedStartDate), value(initiative.actualEndDate), value(initiative.impactCategory), value(initiative.measurableImpact), value(initiative.businessBenefit),value(initiative.functional_engineer_id),value(initiative.technical_engineer_id),value(initiative.businessBenefitAmount)]),
       headers.initiatives
     ), 'Initiatives');
 
@@ -15231,14 +15363,14 @@
       const initiativeRowsByKey = new Map();
 
       await deliveryOffline.forEachChunked(programRows,(row, index) => {
-        try { engineerAssignments.importPayload(row); } catch(error) { errors.push(`Programs row ${index+2}: ${error.message}`); }
+        try { engineerAssignments.importPayload(row); businessBenefitAmount.importPayload(row); } catch(error) { errors.push(`Programs row ${index+2}: ${error.message}`); }
         const name = String(row['Program Name*'] || '').trim();
         if (!name) errors.push(`Programs row ${index + 2}: Program Name is required.`);
         programRowsByKey.set(name.toLowerCase(), row);
       });
 
       await deliveryOffline.forEachChunked(initiativeRows,(row, index) => {
-        try { engineerAssignments.importPayload(row); } catch(error) { errors.push(`Initiatives row ${index+2}: ${error.message}`); }
+        try { engineerAssignments.importPayload(row); businessBenefitAmount.importPayload(row); } catch(error) { errors.push(`Initiatives row ${index+2}: ${error.message}`); }
         const name = String(row['Initiative Name*'] || '').trim();
         const type = String(row['Type*'] || '').trim();
         const vertical = String(row['Vertical*'] || '').trim();
@@ -15331,6 +15463,7 @@
           const actualEndDate = normalizeExcelDate(row['Actual End Date']);
           preparedPrograms.push({key,payload:{
             ...engineerAssignments.importPayload(row),
+            ...businessBenefitAmount.importPayload(row),
             program_name: row['Program Name*'], purpose: row.Purpose || null, program_owner: row['Program Owner'] || null, assigned_to: row['Program Assigned To'] || null,
             vertical: row['Vertical*'], start_date: startDate || null, target_end_date: targetEndDate || null,
             revised_start_date: normalizeExcelDate(row['Revised Start Date']) || null, revised_end_date: normalizeExcelDate(row['Revised End Date']) || null,
@@ -15351,6 +15484,7 @@
           const programId=programIds.get(String(row['Program Name']||'').trim().toLowerCase())||null;
           preparedInitiatives.push({key:JSON.stringify([programId,String(row['Initiative Name*']).trim().toLowerCase()]),sourceKey:key,sequenceNo:initiativeSequenceNo,payload:{
             ...engineerAssignments.importPayload(row),
+            ...businessBenefitAmount.importPayload(row),
             sequence_no: initiativeSequenceNo,
             program_id: programIds.get(String(row['Program Name'] || '').trim().toLowerCase()) || null,
             title: row['Initiative Name*'], description: row.Description || null, initiative_type: row['Type*'], cr_no: row['CR No'] || null,
@@ -23508,8 +23642,8 @@
       RAISE EXCEPTION 'Only Admin may import this entity' USING ERRCODE = '42501';
     END IF;
     allowed := CASE target_table
-      WHEN 'programs' THEN ARRAY['program_name','purpose','vertical','program_owner','assigned_to','start_date','target_end_date','revised_start_date','revised_end_date','actual_end_date','impact_category','measurable_impact','business_benefit','program_status','functional_engineer_id','technical_engineer_id']
-      WHEN 'initiatives' THEN ARRAY['title','description','initiative_type','cr_no','vertical','delivery_method','business_owner','assigned_to','start_date','target_end_date','revised_start_date','revised_end_date','actual_end_date','impact_category','measurable_impact','business_benefit','initiative_status','functional_engineer_id','technical_engineer_id']
+      WHEN 'programs' THEN ARRAY['program_name','purpose','vertical','program_owner','assigned_to','start_date','target_end_date','revised_start_date','revised_end_date','actual_end_date','impact_category','measurable_impact','business_benefit','business_benefit_amount','program_status','functional_engineer_id','technical_engineer_id']
+      WHEN 'initiatives' THEN ARRAY['title','description','initiative_type','cr_no','vertical','delivery_method','business_owner','assigned_to','start_date','target_end_date','revised_start_date','revised_end_date','actual_end_date','impact_category','measurable_impact','business_benefit','business_benefit_amount','initiative_status','functional_engineer_id','technical_engineer_id']
       WHEN 'milestone_tracks' THEN ARRAY['track_name']
       WHEN 'milestones' THEN ARRAY['actions','milestone_title','owner','dependency','days','start_date','end_date','deadline','completion_date','status','deviation_days','remarks','planner_type_id','reference_offset_days']
       WHEN 'user_master' THEN ARRAY['full_name','email','department','role','assigned_vertical','is_active']
@@ -23592,6 +23726,10 @@
   initiative_type:master('Initiative Type','INITIATIVE_TYPE'),departments:master('Departments','DEPARTMENT'),business_benefit:master('Business Benefit Categories','BUSINESS_BENEFIT_CATEGORY'),project_status:master('Project Status','PROJECT_STATUS'),
   project_planner:{label:'Project Planner',sheet:'Project Planner',table:'project_planner_templates',key:'id',required:['Planner Name'],headers:['Planner ID','Planner Name','Description','Milestone Order','Milestone Name','Days','Rule','Dynamic / Fixed','Active Status'],map:{'Planner ID':'id','Planner Name':'name','Description':'description','Active Status':'is_active'},rows:()=>window.projectPlannerTemplates||[]}
   };
+  for (const entity of [cfg.programs, cfg.initiatives]) {
+    entity.headers.push(businessBenefitAmount.heading);
+    entity.map[businessBenefitAmount.heading] = 'business_benefit_amount';
+  }
   Object.assign(cfg.tracks.map,{'Sequence No':'sequence_no','Track Name':'track_name'});
   cfg.initiatives.required=['Initiative Name'];
   cfg.tracks.rows=()=>projects.flatMap(initiative=>(initiative.tracks||[]).map(track=>({...track,sequence_no:track.sequenceNo,track_name:track.name,initiative_id:initiative.id})));
@@ -23647,9 +23785,10 @@
     return aliases[p]?.[field]||field;
   }
   const protectedImportFields=new Set(['id','request_id','normalized_request_id','created_time','last_updated_time','ticket_created_by','last_updated_by','source_cells','source_import_id','source_filename','source_row','version','sequence_no','display_order','initiative_id','program_id','track_id','master_type','record_status','created_at','created_by','created_by_name','updated_at','updated_by','updated_by_name','modified_at','modified_by','modified_by_name','archived_at','archived_by','archived_by_name','auth_user_id','permissions','deviation_days','review_state']);
-  const clearableImportFields=new Set(['purpose','description','notes','cr_no','dependency','remarks','start_date','end_date','deadline','completion_date','target_end_date','revised_start_date','revised_end_date','actual_end_date','due_date','planner_type_id','functional_engineer_id','technical_engineer_id']);
+  const clearableImportFields=new Set(['purpose','description','notes','cr_no','dependency','remarks','start_date','end_date','deadline','completion_date','target_end_date','revised_start_date','revised_end_date','actual_end_date','due_date','planner_type_id','functional_engineer_id','technical_engineer_id','business_benefit_amount']);
   function normalizeImportedValue(field,value){
     if(value===null||value===undefined||String(value).trim()==='')return null;
+    if(field==='business_benefit_amount')return businessBenefitAmount.importValue(value);
     if(/(?:_date)$/.test(field)){
       const date=normalizeExcelDate(value),parsed=new Date(`${date}T00:00:00Z`);
       if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||Number.isNaN(parsed.getTime())||parsed.toISOString().slice(0,10)!==date)throw new Error(`Invalid date: ${value}`);
@@ -24092,6 +24231,7 @@
             const record=existing(row);
             if(p==='initiatives'&&record&&!canEditInitiative(record))throw new Error('Permission denied.');
             engineerAssignments.importPayload(row,'',record);
+            businessBenefitAmount.importPayload(row);
           }catch(error){errors.push(`Row ${index+2}: ${error.message}`)}
         }
         if((p==='user_master'||p==='user_roles')&&row.Email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.Email))errors.push(`Row ${index+2}: invalid email.`);
@@ -24117,6 +24257,7 @@
         if(hierarchyPage&&previous){
           const aliases={name:p==='milestones'?'title':'name',owner:p==='programs'?'owner':'owner',action:'actions',deviation:'deviationDays',track_name:'name',milestone_title:'title'};
           for(const key of Object.values(c.map)){
+            if(key==='business_benefit_amount')continue;
             const value=previous[key]??previous[toCamel(key)]??previous[aliases[key]];
             if(value!==undefined)record[key]=value;
           }
@@ -24129,6 +24270,8 @@
           }
         }
         if(engineers){
+          delete record.business_benefit_amount;
+          Object.assign(record,businessBenefitAmount.importPayload(row));
           if(previous)for(const field of engineerAssignments.fields)record[field]=previous[field]??null;
           Object.assign(record,engineerAssignments.importPayload(row,'',previous));
           for(const field of ['impact_category','measurable_impact'])if(Object.hasOwn(record,field))record[field]=impactSelections.pack(record[field]);
