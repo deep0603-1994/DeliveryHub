@@ -2112,6 +2112,7 @@
       onclick="closeImportModal()"
       class="text-slate-400 hover:text-slate-700 disabled:opacity-40 disabled:cursor-not-allowed"
       title="Close"
+      aria-label="Close import dialog"
     >
       <i data-lucide="x" class="w-5 h-5"></i>
     </button>
@@ -8887,7 +8888,7 @@
       // --- 5. BADGES ---
       function getHierarchyStatusTheme(status, level, scheduleRisk, overdueWorkdays = 3, dueTodayCount = 0) {
         const normalized = String(status || '').trim().toLowerCase().replaceAll('_','-').replaceAll(' ','-');
-        const state = normalized === 'completed' ? 'done' : normalized === 'onhold' ? 'on-hold' : normalized === 'deviation' ? 'deviated' : normalized;
+        const state = normalized === 'completed' ? 'done' : normalized === 'onhold' ? 'on-hold' : normalized === 'inqueue' ? 'in-queue' : normalized === 'deviation' ? 'deviated' : normalized;
         const themes = {
           program: {
             done: ['bg-emerald-50 rounded-2xl border-2 border-emerald-300 shadow-sm overflow-hidden','bg-gradient-to-r from-emerald-600 to-green-700 text-white'],
@@ -8934,21 +8935,31 @@
             : level === 'track'
               ? ['border-sky-200 border-l-sky-500 bg-white','bg-sky-50 border-sky-200']
               : ['hover:bg-slate-50/80','',''];
-        let themeState = level === 'initiative'
-          ? state === 'done' ? 'done' : state === 'pending' ? 'pending' : 'wip'
-          : state;
-        if(scheduleRisk!==undefined&&level!=='program'){
+        const needsRed = ['pending','overdue','delay','delayed','deviated'].includes(state);
+        let themeState = needsRed ? 'pending' : state;
+        if(level==='initiative'){
           themes.initiative['in-queue']=themes.program['in-queue'];
           themes.initiative['on-hold']=themes.program['on-hold'];
-          const showWarning=scheduleRisk==='yellow'&&(level!=='milestone'||['wip','in-progress'].includes(state));
-          themeState=scheduleRisk==='red'?(level==='initiative'&&overdueWorkdays<=2?'light-red':'pending'):showWarning?'wip':state==='done'?'done':state==='on-hold'?'on-hold':'in-queue';
-          if(level==='initiative'&&scheduleRisk!=='red'){
-            if(dueTodayCount>0)themeState='due-today';
-            else if(scheduleRisk==='normal'&&['wip','in-progress'].includes(state))themeState='wip';
+          if(state!=='on-hold'){
+            if(scheduleRisk==='red')themeState=overdueWorkdays<=2?'light-red':'pending';
+            else if(!needsRed && state!=='in-queue'){
+              if(scheduleRisk!==undefined && dueTodayCount>0)themeState='due-today';
+              else if(scheduleRisk==='yellow'||['wip','in-progress'].includes(state)||scheduleRisk===undefined&&state!=='done')themeState='wip';
+              else if(state!=='done')themeState='in-queue';
+            }
           }
+        }else if(scheduleRisk!==undefined&&level!=='program'){
+          const showWarning=scheduleRisk==='yellow'&&(level!=='milestone'||['wip','in-progress'].includes(state));
+          themeState=scheduleRisk==='red'||needsRed?'pending':showWarning?'wip':state==='done'?'done':state==='on-hold'?'on-hold':'in-queue';
         }
         const selected = themes[level]?.[themeState] || fallback;
         return { card:selected[0], header:selected[1], row:selected[0] };
+      }
+
+      function isCardDeadlineOverdue(status, isDone, deadline) {
+        if(isDone||status==='On-Hold')return false;
+        const targetDay=getLocalCalendarDay(deadline);
+        return targetDay!==null&&targetDay<getLocalCalendarDay(localToday());
       }
 
       function getStatusBadge(status) {
@@ -9202,7 +9213,7 @@
   }
 
   const overviewSearch = (() => {
-    let scope='All',term='',snapshot=null,queryKey='';
+    let scope='All',term='',snapshot=null,queryKey='',applyingInput=false;
     const matches=new Map(),programMatches=new Set(),programPaths=new Set();
     const manualPrograms=new Map(),manualProjects=new Map(),manualTracks=new Map(),trackParents=new Set();
     const textCache=new WeakMap(),assignmentCache=new WeakMap();
@@ -9260,6 +9271,7 @@
       }
       capture();
       const revealDescendants=term.length>1;
+      const recordStatus=getSelectedRecordStatusFilter();
       document.body.classList.remove(...[...document.body.classList].filter(name=>name.startsWith('overview-progressive-level-')||name==='overview-hierarchy-stage-3'));
       for(const program of programs){
         if(enabled('Program')&&includes(program,[program.id,program.sequenceNo,program.name,program.owner,program.assignedTo,program.vertical,program.impactCategory,program.measurableImpact,program.businessBenefit,...assigned(program)]))programMatches.add(key(program.id));
@@ -9267,8 +9279,8 @@
       for(const project of projects){
         const own=enabled('Initiative')&&includes(project,[project.id,project.sequenceNo,project.name,project.type,project.crNo,project.cr_no,project.cr_number,project.vertical,project.businessOwner,project.assignedTo,project.impactCategory,project.measurableImpact,project.businessBenefit,project.deliveryMethod,...assigned(project)]);
         const tracks=new Set(),ownTracks=new Set(),milestones=new Set(),openTracks=new Set();
-        for(const track of getVisibleInitiativeTracks(project))if(enabled('Track')&&includes(track,[track.id,track.sequenceNo,track.name,track.owner,track.assignedTo,track.description])){tracks.add(key(track.id));ownTracks.add(key(track.id));}
-        for(const milestone of getVisibleInitiativeMilestones(project))if(enabled('Milestone')&&includes(milestone,[milestone.id,milestone.sequenceNo,milestone.title,milestone.actions,milestone.owner,milestone.dependency,milestone.remarks,milestone.kpi,milestone.bucket])){
+        if(enabled('Track'))for(const track of getVisibleInitiativeTracks(project,recordStatus))if(includes(track,[track.id,track.sequenceNo,track.name,track.owner,track.assignedTo,track.description])){tracks.add(key(track.id));ownTracks.add(key(track.id));}
+        if(enabled('Milestone'))for(const milestone of getVisibleInitiativeMilestones(project,recordStatus))if(includes(milestone,[milestone.id,milestone.sequenceNo,milestone.title,milestone.actions,milestone.owner,milestone.dependency,milestone.remarks,milestone.kpi,milestone.bucket])){
           milestones.add(key(milestone.id));
           if(milestone.trackId){tracks.add(key(milestone.trackId));openTracks.add(key(milestone.trackId));}
         }
@@ -9281,7 +9293,13 @@
       for(const program of programs)program.collapsed=manualPrograms.get(key(program.id))??!programPaths.has(key(program.id));
     }
     return {
-      prepare,capture,active,exploring,term:()=>term,scope:()=>scope,queryKey:()=>queryKey,
+      prepare,active,exploring,term:()=>term,scope:()=>scope,queryKey:()=>queryKey,
+      applyingInput:()=>applyingInput,
+      applyInput(){
+        capture();
+        applyingInput=true;
+        try{return resetDeliveryPagination();}finally{applyingInput=false;}
+      },
       explore(level,id,collapsed,projectId){
         if(!active())return;
         if(level==='Program')manualPrograms.set(key(id),collapsed);
@@ -9328,8 +9346,9 @@
           if (!isVerticalAllowed(p.vertical)) return;
 
           const pStatus = evaluateInitiativeStatus(p);
-          const pAge = calculateProjectAge(p.revisedStartDate || p.startDate, getEffectiveEndDate(p.targetEndDate, p.revisedEndDate));
-          const pCountdown = calculateWorkdayCountdown(getEffectiveEndDate(p.targetEndDate, p.revisedEndDate), p.actualEndDate);
+          const initiativeDeadline = getEffectiveEndDate(p.targetEndDate, p.revisedEndDate);
+          const pAge = calculateProjectAge(p.revisedStartDate || p.startDate, initiativeDeadline);
+          const pCountdown = calculateWorkdayCountdown(initiativeDeadline, p.actualEndDate);
 
           const hasMilestoneDelay = (p.milestones || []).some(m => {
             const mStat = getEffectiveMilestoneStatus(m);
@@ -9365,10 +9384,11 @@
           const projectHasCompletedMilestone = allMilestones.some(m => getMilestoneStatus(m) === 'Done');
 
           const matchingMilestones = allMilestones.filter(m => {
-            const mStat = getMilestoneStatus(m);
             const milestoneSearchText = overviewSearch.active()?'':[m.title, m.actions, m.owner, m.dependency, m.remarks, m.kpi, m.bucket]
               .filter(Boolean).join(' ').toLowerCase();
             const matchSearch = overviewSearch.active()?overviewSearch.milestone(p,m):!q || projectMatchesSearch || milestoneSearchText.includes(q);
+            if(!matchSearch)return false;
+            const mStat = getMilestoneStatus(m);
 
             const matchStatus=trackerFilterSome('filter-status',selected=>{
             let selectedMatches = true;
@@ -9397,7 +9417,7 @@
               default: matchKpi = true;
             }
 
-            return matchSearch && matchStatus && matchKpi;
+            return matchStatus && matchKpi;
           });
 
           // PROJECT-LEVEL DROPDOWN FILTERS
@@ -9471,7 +9491,8 @@
           ['done', 'delivered', 'completed'].includes(String(p.status || '').trim().toLowerCase());
 
   const initiativeSchedule = hierarchySchedule.initiative(p);
-  const initiativeTheme = getHierarchyStatusTheme(pStatus, 'initiative', initiativeSchedule.risk, initiativeSchedule.overdueWorkdays, initiativeSchedule.dueTodayCount);
+  const initiativeOverdue = isCardDeadlineOverdue(pStatus, initiativeDone, initiativeDeadline);
+  const initiativeTheme = getHierarchyStatusTheme(pStatus, 'initiative', initiativeOverdue?'red':initiativeSchedule.risk, Math.max(initiativeSchedule.overdueWorkdays,initiativeOverdue?pCountdown.overdueDays:0), initiativeSchedule.dueTodayCount);
   const projectCard =
     document.createElement('div');
 
@@ -11532,11 +11553,9 @@
   }
 
   function getVisibleInitiativeMilestones(
-    project
+    project,
+    selectedStatus = getSelectedRecordStatusFilter()
   ) {
-    const selectedStatus =
-      getSelectedRecordStatusFilter();
-
     const milestones =
       project.milestones || [];
 
@@ -11560,11 +11579,9 @@
   }
 
   function getVisibleInitiativeTracks(
-    project
+    project,
+    selectedStatus = getSelectedRecordStatusFilter()
   ) {
-    const selectedStatus =
-      getSelectedRecordStatusFilter();
-
     const tracks =
       project.tracks || [];
 
@@ -11634,7 +11651,7 @@
       getEffectiveMilestoneStatus
     );
 
-    const projectSearchText = [
+    const projectSearchText = overviewSearch.active()||!searchText?'':[
       project.id,
       project.name,
       project.type,
@@ -11652,7 +11669,7 @@
       .join(' ')
       .toLowerCase();
 
-    const milestoneSearchMatches = !overviewSearch.active()&&
+    const milestoneSearchMatches = !overviewSearch.active()&&searchText&&!projectSearchText.includes(searchText)&&
     filteredMilestones.some(
         milestone => {
           const milestoneSearchText = [
@@ -11831,7 +11848,7 @@
         .getElementById('filter-impact')
         ?.value || '';
 
-    const programSearchText = [
+    const programSearchText = overviewSearch.active()||!searchText?'':[
       program.id,
       program.name,
       program.owner,
@@ -12462,7 +12479,7 @@
       KPI figures use the complete dataset,
       not only the current page.
     */
-    renderKPIs();
+    if(!overviewSearch.applyingInput())renderKPIs();
 
     /*
       Render only Programs included in the
@@ -12551,7 +12568,8 @@
 
         const countdownDisplay = getCountdownDisplay(programCountdown);
 
-        const programTheme = getHierarchyStatusTheme(['done','completed'].includes(String(program.status||'').trim().toLowerCase())?'Done':programStatus, 'program');
+        const programColorStatus = ['done','completed'].includes(String(program.status||'').trim().toLowerCase())?'Done':isCardDeadlineOverdue(programStatus,programDone,effectiveEndDate)?'Deviation':programStatus;
+        const programTheme = getHierarchyStatusTheme(programColorStatus, 'program');
         const programCard =
           document.createElement(
             'div'
@@ -16763,6 +16781,7 @@
 
       let importModalProcessing = false;
   let importModalMinimized = false;
+  let cancelImportPreview = null;
   function setImportModalProcessing(active) {
     importModalProcessing = Boolean(active);
     document.body.classList.toggle('import-progress-active',importModalProcessing);
@@ -16783,7 +16802,8 @@
     document.getElementById('import-modal').classList.remove('hidden');
   }
   function closeImportModal() {
-    if (importModalProcessing) return;
+    if (importModalProcessing || document.getElementById('import-modal-close')?.disabled) return;
+    cancelImportPreview?.();
     importModalMinimized=false;
     document.getElementById('import-progress-restore')?.classList.add('hidden');
     document.getElementById('import-modal').classList.add('hidden');
@@ -16835,7 +16855,7 @@
     const message=escapeHtml(deliveryImportCommon.errorMessage(error));
     status.innerHTML=`<div class="space-y-5"><div class="text-center"><div class="mx-auto w-14 h-14 rounded-full bg-red-100 text-red-600 flex items-center justify-center text-3xl">!</div><h3 class="text-xl font-bold text-slate-800 mt-3">Import Failed</h3></div><div class="rounded-xl bg-red-50 border border-red-200 p-4"><p class="text-xs font-semibold text-red-700">Reason</p><p class="text-sm text-red-800 mt-1 break-words">${message}</p></div><p class="text-sm text-slate-600">Records Processed: <strong>${processed} of ${total}</strong></p><button type="button" onclick="closeImportModal()" class="w-full px-4 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold">Close</button></div>`;
   }
-  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!importModalProcessing&&!document.getElementById('import-modal')?.classList.contains('hidden'))closeImportModal();});
+  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.getElementById('import-modal')?.classList.contains('hidden'))closeImportModal();});
 
   function showToast(
     message,
@@ -22115,15 +22135,16 @@
       if(window._draggingMilestone||window._initiativeSequenceSaveLocks?.size){overviewSearchTimer=setTimeout(applyOverviewSearchInput,60);return;}
       const value=String(document.getElementById('filter-search')?.value||'').trim().toLowerCase();
       if(overviewSearch.queryKey()===`${overviewSearch.scope()}:${value}`)return;
-      resetDeliveryPagination();
+      overviewSearch.applyInput();
     }
-    overviewFilterRoot?.addEventListener('input',event=>{
+    function queueOverviewSearchInput(event){
       const input=event.target;if(currentWorkspaceView!=='overview'||input?.id!=='filter-search')return;
-      overviewSearch.capture();
       event.stopImmediatePropagation();if(overviewSearchTimer)clearTimeout(overviewSearchTimer);
       if(event.isComposing)return;
       overviewSearchTimer=setTimeout(applyOverviewSearchInput,160);
-    },true);
+    }
+    overviewFilterRoot?.addEventListener('input',queueOverviewSearchInput,true);
+    overviewFilterRoot?.addEventListener('compositionend',queueOverviewSearchInput,true);
     flatFilterRoot?.addEventListener('input',event=>{
       const input=event.target;if(!['programs','initiatives','tracks','milestones'].includes(currentWorkspaceView)||input?.id!=='flat-search')return;
       event.stopImmediatePropagation();if(flatSearchTimer)clearTimeout(flatSearchTimer);
@@ -22978,7 +22999,7 @@
     function schedule(){if(frame)cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{frame=0;enhanceCurrent();});}
     ['showWorkspaceView','showAnalyticsView','showTodoListView'].forEach(name=>{const previous=window[name];if(typeof previous!=='function')return;window[name]=function(){const result=previous.apply(this,arguments);requestAnimationFrame(schedule);return result;};});
     ['renderProjects','renderFlatWorkspacePage','renderDailyTrackerPage','renderAnalyticsDashboard','renderTodoListPage'].forEach(name=>{const previous=window[name];if(typeof previous!=='function')return;window[name]=function(){const result=previous.apply(this,arguments);requestAnimationFrame(schedule);return result;};});
-    document.addEventListener('input',event=>{if(event.target.closest('.unified-filter-container'))requestAnimationFrame(()=>update(event.target.closest('.unified-filter-container'),event.target.closest('.unified-filter-container').dataset.deliveryFilterPage));},true);
+    document.addEventListener('input',event=>{if(event.target.id!=='filter-search'&&event.target.closest('.unified-filter-container'))requestAnimationFrame(()=>update(event.target.closest('.unified-filter-container'),event.target.closest('.unified-filter-container').dataset.deliveryFilterPage));},true);
     document.addEventListener('change',event=>{if(event.target.closest('.unified-filter-container'))requestAnimationFrame(()=>update(event.target.closest('.unified-filter-container'),event.target.closest('.unified-filter-container').dataset.deliveryFilterPage));},true);
     window.addEventListener('resize',schedule,{passive:true});document.addEventListener('DOMContentLoaded',schedule);requestAnimationFrame(schedule);
   })();
@@ -23713,6 +23734,30 @@
   const original={openImport:window.openPageImportModal,exportPage:window.exportCurrentWorkspacePage,importPage:window.importCurrentWorkspacePage,updateHeader:window.updateWorkspaceHeaderActions};
   let lastImportExportPage=null,busy=false;
   const safe=v=>v==null?'':String(v), norm=s=>safe(s).trim().toLowerCase(), stamp=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date()).replace(/[-: ]/g,'').slice(0,13);
+  function initiativeImportProgramIds(programs) {
+    const idsByName = new Map();
+    for (const program of programs) {
+      if (program.recordStatus === 'deleted' || program.recordStatus === 'archived' || program.isActive === false || program.is_active === false) continue;
+      const name = norm(program.name);
+      if (!name) continue;
+      if (!idsByName.has(name)) idsByName.set(name, []);
+      idsByName.get(name).push(program.id);
+    }
+    return idsByName;
+  }
+  function linkNewImportedInitiative(record, row, idsByName) {
+    const name = safe(row['Program Name']).trim();
+    if (!name) return;
+    const matches = idsByName.get(norm(name)) || [];
+    const explicitId = safe(record.program_id).trim();
+    if (explicitId) {
+      if (!matches.some(id => String(id) === explicitId)) throw new Error(`Program ID does not match an active, accessible Program named "${name}".`);
+      return;
+    }
+    if (!matches.length) throw new Error(`Program "${name}" was not found among active, accessible Programs.`);
+    if (matches.length > 1) throw new Error(`Program "${name}" matches multiple Programs. Supply its Program ID.`);
+    record.program_id = matches[0];
+  }
   const audit=['created_at','created_by','modified_at','modified_by','archived_at','archived_by'];
   const cfg={
   programs:{label:'Programs',sheet:'Programs',table:'programs',key:'id',required:['Program Name'],headers:['Program ID','Sequence No','Program Name','Purpose','Vertical','Program Owner','Assigned To','Start Date','Target End Date','Revised Start Date','Revised End Date','Actual End Date','Impact Category','Measurable Impact','Business Benefit','Program Status','Record Status'],map:{'Program ID':'id','Sequence No':'sequence_no','Program Name':'name','Purpose':'purpose','Vertical':'vertical','Program Owner':'owner','Assigned To':'assigned_to','Start Date':'start_date','Target End Date':'target_end_date','Revised Start Date':'revised_start_date','Revised End Date':'revised_end_date','Actual End Date':'actual_end_date','Impact Category':'impact_category','Measurable Impact':'measurable_impact','Business Benefit':'business_benefit','Program Status':'status','Record Status':'record_status'},rows:()=>window.programs||[]},
@@ -24146,14 +24191,40 @@
     const host=document.getElementById('import-modal-status');if(!host)throw new Error('Import preview is unavailable.');
     host.className='rounded-lg border border-slate-200 bg-white p-3 text-xs';
     host.replaceChildren();let pageIndex=0;
+    const pageSize=100,pageCount=Math.max(1,Math.ceil(plan.entries.length/pageSize));
     const counts=document.createElement('p');counts.className='font-semibold mb-3';counts.textContent=Object.entries(partialImportCounts(plan)).map(([key,value])=>`${key}: ${value}`).join(' | ');host.appendChild(counts);
     const scroll=document.createElement('div');scroll.className='overflow-auto max-h-80';host.appendChild(scroll);
-    const pager=document.createElement('div');pager.className='flex justify-end gap-2 mt-3';host.appendChild(pager);
+    const pager=document.createElement('div');pager.className='flex flex-wrap items-center justify-end gap-2 mt-3';host.appendChild(pager);
+    const pageLabel=document.createElement('span');pageLabel.className='mr-auto text-slate-600';pageLabel.setAttribute('role','status');pager.appendChild(pageLabel);
     const previous=document.createElement('button'),next=document.createElement('button');
-    for(const [button,label]of [[previous,'Previous'],[next,'Next']]){button.type='button';button.className='border rounded-lg px-3 py-2';button.textContent=label;pager.appendChild(button);}
-    const render=()=>{scroll.replaceChildren();const table=document.createElement('table');table.className='w-full text-left';const head=table.createTHead().insertRow();for(const label of ['Source Row','Unique ID','Action','Changed Fields','Status']){const cell=document.createElement('th');cell.className='p-2 border-b';cell.textContent=label;head.appendChild(cell);}const body=table.createTBody();for(const entry of plan.entries.slice(pageIndex*100,(pageIndex+1)*100)){const row=body.insertRow();for(const text of [entry.sourceRow,entry.id,entry.action,entry.changed.map(change=>`${change.heading}: ${change.before} -> ${change.after}`).join('; '),entry.status]){const cell=row.insertCell();cell.className='p-2 border-b whitespace-normal break-words';cell.textContent=String(text);}}scroll.appendChild(table);previous.disabled=pageIndex===0;next.disabled=(pageIndex+1)*100>=plan.entries.length;};
+    for(const [button,label]of [[previous,'Previous'],[next,'Next']]){button.type='button';button.className='border rounded-lg px-3 py-2 disabled:opacity-40 disabled:cursor-not-allowed';button.textContent=label;pager.appendChild(button);}
+    const render=()=>{scroll.replaceChildren();const table=document.createElement('table');table.className='w-full text-left';const head=table.createTHead().insertRow();for(const label of ['Source Row','Unique ID','Action','Changed Fields','Status']){const cell=document.createElement('th');cell.className='p-2 border-b';cell.textContent=label;head.appendChild(cell);}const body=table.createTBody();for(const entry of plan.entries.slice(pageIndex*pageSize,(pageIndex+1)*pageSize)){const row=body.insertRow();for(const text of [entry.sourceRow,entry.id,entry.action,entry.changed.map(change=>`${change.heading}: ${change.before} -> ${change.after}`).join('; '),entry.status]){const cell=row.insertCell();cell.className='p-2 border-b whitespace-normal break-words';cell.textContent=String(text);}}scroll.appendChild(table);scroll.scrollTop=0;pageLabel.textContent=`Page ${pageIndex+1} of ${pageCount}`;previous.disabled=pageIndex===0;next.disabled=pageIndex+1>=pageCount;};
     previous.onclick=()=>{pageIndex--;render();};next.onclick=()=>{pageIndex++;render();};render();
-    return new Promise(resolve=>{for(const [label,accepted]of [['Cancel',false],['Apply Valid Rows',true]]){const button=document.createElement('button');button.type='button';button.className=accepted?'rounded-lg bg-indigo-600 text-white px-3 py-2':'border rounded-lg px-3 py-2';button.textContent=label;button.onclick=async()=>{pager.querySelectorAll('button').forEach(control=>control.disabled=true);await deliveryOffline.prepared('partial-preview-approved',()=>accepted);if(!accepted&&deliveryOffline.activeImport)deliveryOffline.activeImport.cancelled=true;resolve(accepted);};pager.appendChild(button);}});
+    return new Promise((resolve,reject)=>{
+      const closeButton=document.getElementById('import-modal-close');
+      const decide=async accepted=>{
+        if(!cancelImportPreview)return;
+        cancelImportPreview=null;
+        if(closeButton)closeButton.disabled=true;
+        pager.querySelectorAll('button').forEach(control=>control.disabled=true);
+        try{
+          await deliveryOffline.prepared('partial-preview-approved',()=>accepted);
+          if(!accepted){
+            if(deliveryOffline.activeImport)deliveryOffline.activeImport.cancelled=true;
+            host.classList.add('hidden');host.replaceChildren();
+            progress(0,'Ready');
+          }
+          resolve(accepted);
+        }catch(error){reject(error);}
+      };
+      cancelImportPreview=()=>decide(false);
+      if(closeButton)closeButton.disabled=false;
+      for(const [label,accepted]of [['Cancel',false],['Apply Valid Rows',true]]){
+        const button=document.createElement('button');button.type='button';
+        button.className=(accepted?'rounded-lg bg-indigo-600 text-white px-3 py-2':'border rounded-lg px-3 py-2')+' disabled:opacity-40 disabled:cursor-not-allowed';
+        button.textContent=label;button.onclick=()=>decide(accepted);pager.appendChild(button);
+      }
+    });
   }
   function master(label,type){return{label,sheet:label.slice(0,31),table:'master_values',key:'id',masterType:type,required:['Value Name'],headers:['Master ID','Code','Value Name','Master Type','Active Status'],map:{'Master ID':'id','Code':'code','Value Name':'value','Master Type':'master_type','Active Status':'is_active'},rows:()=> (window.masterValues||window.masterData||[]).filter(x=>x.master_type===type||x.type===type)}}
   function page(){
@@ -24219,6 +24290,7 @@
       const recordsById=new Map(sourceRecords.map(record=>[String(record.id),record]));
       const initiativesById=new Map(projects.map(record=>[String(record.id),record]));
       const programsById=new Map(programs.map(record=>[String(record.id),record]));
+      const importProgramIds=p==='initiatives'?initiativeImportProgramIds(programs):null;
       const tracksByInitiative=new Map(projects.map(record=>[String(record.id),new Map((record.tracks||[]).map(track=>[String(track.id),track]))]));
       const existing=row=>recordsById.get(String(row[idHeading]));
       const errors=[];
@@ -24270,6 +24342,7 @@
           }
         }
         if(engineers){
+          if(p==='initiatives'&&!previous)linkNewImportedInitiative(record,row,importProgramIds);
           delete record.business_benefit_amount;
           Object.assign(record,businessBenefitAmount.importPayload(row));
           if(previous)for(const field of engineerAssignments.fields)record[field]=previous[field]??null;
@@ -24351,15 +24424,20 @@
         }catch(error){if(!partial)throw error;const entry=partial.byRow.get(row);entry.action='Error';entry.status=error.message;delete entry.payload;}
       }
       progress(30,`Rows Valid: ${importRows.length}. Rows Rejected: ${verticalValidationFailures.length}`);
-      let confirmedUpdates=[];
       if(partial){
         const preparedInserts=await deliveryOffline.prepared(`partial-inserts-v1:${p}`,()=>payload.slice());
         payload.length=0;for(const record of preparedInserts)payload.push(record);
         if(!await previewPartialImport(partial))return;
-        confirmedUpdates=await persistPartialUpdates(p,partial);
       }
       const db=partial||hierarchyPage?supabaseClient:(window.supabaseClient||window.supabase);
       if(!db?.from)throw new Error('Database connection is not available.');
+      if(!deliveryOffline.activeImport?.background&&(payload.length||partial?.effects?.length||partial?.entries.some(entry=>entry.action==='Update'))){
+        const controls=document.getElementById('import-modal-default');
+        if(controls)controls.inert=true;
+        showStatus('progress','Importing records...');
+        await deliveryOffline.yieldUi();
+      }
+      const confirmedUpdates=partial?await persistPartialUpdates(p,partial):[];
       for(let start=0;start<payload.length;start+=250){
         const batch=payload.slice(start,start+250);
         let query=partial?supabaseClient.from(c.table).insert(batch).select('id'):db.from(c.table).upsert(batch,{onConflict:c.key,defaultToNull:false});
@@ -24382,7 +24460,7 @@
       if(hierarchyPage)await loadInitiativesFromSupabase();
       await refresh(p);
     }catch(error){deliveryOffline.importFailed(error);console.error('[Page import]',p,error);showStatus('error',error.message||'Import paused. Confirmed batches are retained.');if(supplied.workbook)throw error;}
-    finally{busy=false;lock(false)}
+    finally{busy=false;lock(false);const controls=document.getElementById('import-modal-default');if(controls)controls.inert=false;}
   };
   const partialPageImport=window.importCurrentWorkspacePage;
   window.deliveryPartialImport={normalizeImportId,getUploadedColumns,buildPartialPatch,compareImportedValue,classifyImportRows,configs:cfg,
@@ -24449,7 +24527,18 @@
       return plans;
     }
   };
-  function lock(on){document.getElementById('import-modal-close')?.toggleAttribute('disabled',on);const b=document.getElementById('pio-select');if(b)b.disabled=on}function progress(n,t){const b=document.getElementById('pio-bar'),c=document.getElementById('pio-count');if(b)b.style.width=n+'%';if(c)c.textContent=t}function showStatus(type,msg){const s=document.getElementById('import-modal-status');if(s){s.className=`rounded-lg p-3 text-sm ${type==='success'?'bg-emerald-50 text-emerald-800':'bg-rose-50 text-rose-800'}`;s.textContent=msg}}
+  function lock(on){document.getElementById('import-modal-close')?.toggleAttribute('disabled',on);const b=document.getElementById('pio-select');if(b)b.disabled=on}function progress(n,t){const b=document.getElementById('pio-bar'),c=document.getElementById('pio-count');if(b)b.style.width=n+'%';if(c)c.textContent=t}
+  function showStatus(type,msg){
+    const status=document.getElementById('import-modal-status');if(!status)return;
+    status.className=`rounded-lg p-3 text-sm ${type==='progress'?'flex items-center gap-2 bg-slate-50 text-slate-700':type==='success'?'bg-emerald-50 text-emerald-800':'bg-rose-50 text-rose-800'}`;
+    status.replaceChildren();
+    if(type==='progress'){
+      const spinner=document.createElement('span');
+      spinner.className='h-4 w-4 animate-spin rounded-full border-2 border-emerald-200 border-t-emerald-600 motion-reduce:animate-none';
+      spinner.setAttribute('aria-hidden','true');status.appendChild(spinner);
+    }
+    const message=document.createElement('span');message.setAttribute('role',type==='error'?'alert':'status');message.textContent=msg;status.appendChild(message);
+  }
   async function refresh(p){if(['programs','initiatives','tracks','milestones','daily'].includes(p)&&typeof loadProjectsFromDB==='function')await loadProjectsFromDB();if(p==='todo'&&typeof renderTodoList==='function')renderTodoList();if(typeof renderFlatWorkspacePage==='function'&&['programs','initiatives','tracks','milestones'].includes(p))renderFlatWorkspacePage()}
   window.exportCurrentWorkspacePage=function(){
     const p=page();if(p==='overview')return original.exportPage();if(p==='analytics')return menu();
@@ -29928,8 +30017,13 @@
       const result=previousReset.apply(this,arguments);requestAnimationFrame(updateResetButton);return result;
     };
     const previousRender=window.renderProjects;
-    window.renderProjects=function(){const result=previousRender.apply(this,arguments);requestAnimationFrame(()=>{installControls();populateOptions();});return result;};
-    function initialize(){installControls();populateOptions();}
+    window.renderProjects=function(){
+      const searching=overviewSearch.applyingInput();
+      const result=previousRender.apply(this,arguments);
+      requestAnimationFrame(searching?updateResetButton:installControls);
+      return result;
+    };
+    function initialize(){installControls();}
     let resizeTimer=0;
     window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>window.deliveryOverviewFilterLayoutRefresh?.(),80);},{passive:true});
     document.addEventListener('DOMContentLoaded',initialize,{once:true});requestAnimationFrame(initialize);
@@ -31368,7 +31462,7 @@
       menu.querySelectorAll('button').forEach(button=>button.setAttribute('aria-checked',String(button.dataset.scope===overviewSearch.scope())));
     }
     function openMenu(){
-      if(currentWorkspaceView!=='overview'||!mount())return;
+      if(currentWorkspaceView!=='overview'||menu&&!menu.hidden||!mount())return;
       menu.hidden=false;input.setAttribute('aria-expanded','true');positionMenu();
     }
     function closeMenu(){if(menu)menu.hidden=true;if(input)input.setAttribute('aria-expanded','false');}
@@ -31428,13 +31522,14 @@
     }
     const render=window.renderProjects;
     window.renderProjects=function(){
-      const container=currentWorkspaceView==='overview'?document.getElementById('projects-container'):null;
+      const searching=overviewSearch.applyingInput();
+      const container=currentWorkspaceView==='overview'&&!searching?document.getElementById('projects-container'):null;
       const state=container&&!deliveryTargetNavigationActive?captureDeliveryViewState(document.activeElement,{layoutOnly:true}):null;
       const minHeight=container?.style.minHeight,anchoring=container?.style.overflowAnchor;
       if(container){container.style.minHeight=`${container.getBoundingClientRect().height}px`;container.style.overflowAnchor='none';}
       try{
         const result=render.apply(this,arguments);
-        if(currentWorkspaceView==='overview'){mount();cancelAnimationFrame(highlightFrame);highlightFrame=requestAnimationFrame(highlight);}else{cancelAnimationFrame(highlightFrame);window.CSS?.highlights?.delete('delivery-overview-search');closeMenu();}
+        if(currentWorkspaceView==='overview'){if(!searching)mount();cancelAnimationFrame(highlightFrame);highlightFrame=requestAnimationFrame(highlight);}else{cancelAnimationFrame(highlightFrame);window.CSS?.highlights?.delete('delivery-overview-search');closeMenu();}
         return result;
       }finally{
         if(container){
@@ -31821,6 +31916,7 @@
     const notify=window.showToast;
     let timer=0,gestureTimer=0,userAction=false,outcome=null;
     const actionPattern=/^(save|confirm|delete|archive|duplicate|import|export|refresh|submit|bulk|login|logout|move|reorder|apply|cascade|persist|synchronize|open|load|runReport|generateReport)/i;
+    const workspaceImports=new Set(['importCurrentWorkspacePage','importWorkbook']);
     function label(name){
       if(/^(save|confirm|submit|bulk|apply|cascade|persist|synchronize)/i.test(name))return 'Updating records';
       if(/^import/i.test(name))return 'Importing records';
@@ -31854,7 +31950,7 @@
     function wrap(action,name){
       if(wrapped.has(action))return wrapped.get(action);
       function trackedAction(...args){
-        if(!userAction&&!pending.size)return action.apply(this,args);
+        if(window.deliveryOffline?.activeImport||!userAction&&!pending.size)return action.apply(this,args);
         const token=begin(name);
         try{
           const result=action.apply(this,args);
@@ -31866,7 +31962,7 @@
       return trackedAction;
     }
     function trackRequest(request){
-      if(!userAction&&!pending.size)return request();
+      if(window.deliveryOffline?.activeImport||!userAction&&!pending.size)return request();
       const token=begin('Updating records');
       try{
         return Promise.resolve(request()).then(response=>{setTimeout(()=>finish(token),0);return response;},error=>{setTimeout(()=>finish(token),0);throw error;});
@@ -31874,7 +31970,7 @@
     }
     function install(){
       for(const name of Object.getOwnPropertyNames(window)){
-        if(!actionPattern.test(name))continue;
+        if(!actionPattern.test(name)||workspaceImports.has(name))continue;
         const descriptor=Object.getOwnPropertyDescriptor(window,name);
         if(descriptor?.writable&&typeof descriptor.value==='function')window[name]=wrap(descriptor.value,name);
       }
