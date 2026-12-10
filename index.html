@@ -56,18 +56,35 @@
         } catch (error) {}
         withStore('readwrite', s => s.delete('custom')).catch(() => {});
         const key = name => `${name}:${user}`;
-        const read = name => { try { return user ? localStorage.getItem(key(name)) : null; } catch (error) { return null; } };
+        const temporaryPreferences = new Map();
+        const read = name => {
+          if (!user) return null;
+          if (temporaryPreferences.has(name)) return temporaryPreferences.get(name);
+          try { return localStorage.getItem(key(name)); } catch (error) { return null; }
+        };
         window.deliveryWallpaperPrefs = {
           get user() { return user; },
           get: read,
-          set(name, value) { if (!user) return false; try { localStorage.setItem(key(name), value); return true; } catch (error) { return false; } }
+          set(name, value) {
+            if (!user) return false;
+            try {
+              localStorage.setItem(key(name), value);
+              temporaryPreferences.delete(name);
+              return true;
+            } catch (error) {
+              temporaryPreferences.set(name, value);
+              return false;
+            }
+          }
         };
         window.deliveryWallpaperStore = {
           get: () => user ? withStore('readonly', s => s.get(key('custom'))) : Promise.resolve(null),
           put: blob => user ? withStore('readwrite', s => s.put(blob, key('custom'))) : Promise.reject(new Error('Sign in to save a custom background.'))
         };
         window.setDeliveryWallpaperUser = function (id) {
-          user = id == null ? '' : String(id);
+          const nextUser = id == null ? '' : String(id);
+          if (user !== nextUser) temporaryPreferences.clear();
+          user = nextUser;
           try { if (user) localStorage.setItem('deliveryHubWallpaperLastUser', user); else localStorage.removeItem('deliveryHubWallpaperLastUser'); } catch (error) {}
           document.getElementById('delivery-wallpaper-picker')?.remove();
           window.applyDeliveryWallpaper();
@@ -28827,7 +28844,10 @@
   (()=>{
     'use strict';
     const code='WEEKLY_MONTHLY_REVIEW',reportName='Weekly & Monthly Review';
-    const systemReportCatalog=[{report_code:code,report_name:reportName,report_type:'Delivery Review',review_types:['Weekly','Monthly'],template_name:'Built-in',value_fields:['Programs','Initiatives','Tracks','Milestones','Planner Types'],updated:'Built in',description:'Factual weekly and monthly delivery review.'}];
+    const systemReportCatalog=[
+      {report_code:code,report_name:reportName,report_type:'Delivery Review',review_types:['Weekly','Monthly'],template_name:'Built-in',value_fields:['Programs','Initiatives','Tracks','Milestones','Planner Types'],updated:'Built in',description:'Factual weekly and monthly delivery review.'},
+      {report_code:'DELIVERY_ROADMAP',report_name:'Delivery Roadmap',report_type:'Delivery Planning',template_name:'Built-in',value_fields:['Resources','Initiatives','Assignments'],updated:'Built in',description:'Resource assignments and initiative schedules on a weekly Gantt timeline.'}
+    ];
     const catalogState={search:'',reportType:'',page:1,pageSize:25};
     const sectionLabels={executiveSummary:'Executive Summary',statusMatrix:'Status Summary Matrix',initiativeLists:'Initiative Lists',initiativeReview:'Detailed Initiative Review',programHighlights:'Program / Project Highlights',milestoneRoadmap:'Milestone Roadmap',plannerTypeRoadmap:'Planner Type Roadmap',risks:'Risks and Required Support'};
     const executiveSections=['executiveSummary','statusMatrix','initiativeLists','programHighlights','risks','milestoneRoadmap'];
@@ -28875,7 +28895,7 @@
     }
     function priorityFor(row){
       const stored=row.priority||row.delivery_priority||row.priority_name;if(stored)return String(stored);
-      try{const normalized={...row,name:row.title||row.name||'',revisedEndDate:row.revised_end_date||'',targetEndDate:row.target_end_date||'',actualEndDate:row.actual_end_date||''};return typeof analyticsPriority==='function'?analyticsPriority(normalized):'Other / Blank';}catch{return 'Other / Blank';}
+      try{const normalized={...row,name:row.title||row.name||'',revisedEndDate:row.revised_end_date||row.revisedEndDate||'',targetEndDate:row.target_end_date||row.targetEndDate||'',actualEndDate:row.actual_end_date||row.actualEndDate||''};return typeof analyticsPriority==='function'?analyticsPriority(normalized):'Other / Blank';}catch{return 'Other / Blank';}
     }
     function milestonePriority(row,initiative){return row.priority||row.delivery_priority||row.priority_name||priorityFor(initiative);}
     function initiativeStatus(row){
@@ -28943,7 +28963,7 @@
       const query=catalogState.search.trim().toLowerCase(),filtered=systemReportCatalog.filter(report=>(!query||`${report.report_name} ${report.description} ${report.report_code}`.toLowerCase().includes(query))&&(!catalogState.reportType||report.report_type===catalogState.reportType)&&(!catalogState.reviewType||(report.review_types||[]).includes(catalogState.reviewType)));
       const pageCount=Math.max(1,Math.ceil(filtered.length/catalogState.pageSize));catalogState.page=Math.min(Math.max(1,catalogState.page),pageCount);const start=(catalogState.page-1)*catalogState.pageSize,visible=filtered.slice(start,start+catalogState.pageSize);
       page.querySelector('#system-report-catalog-status').textContent=`${filtered.length} predefined report(s)`;
-      page.querySelector('#system-report-catalog-table').innerHTML=`<table><thead><tr>${['Report Name','Report Type','Template','Value Fields','Updated','Actions'].map(title=>`<th scope="col">${title}</th>`).join('')}</tr></thead><tbody>${visible.length?visible.map(report=>`<tr><td><button type="button" data-system-report-open="${esc(report.report_code)}" title="Open ${esc(report.report_name)}">${esc(report.report_name)}</button></td><td>${esc(report.report_type)}</td><td>${esc(report.template_name)}</td><td>${esc((report.value_fields||[]).join(', '))}</td><td>${esc(report.updated)}</td><td><details class="system-report-catalog-actions"><summary aria-label="Actions for ${esc(report.report_name)}"><i data-lucide="more-horizontal"></i>Actions</summary><div class="system-report-action-menu" role="menu"><button type="button" role="menuitem" data-system-report-action="open" data-system-report-code="${esc(report.report_code)}">Open / Run</button><div class="system-report-export-options"><span>Export</span>${[['excel','Excel'],['pdf','PDF'],['word','Word'],['powerpoint','PowerPoint']].map(([format,label])=>`<button type="button" role="menuitem" data-system-report-action="export" data-system-report-code="${esc(report.report_code)}" data-system-report-format="${format}">${label}</button>`).join('')}</div>${currentUser?.role==='Admin'?`<button type="button" role="menuitem" data-system-report-action="configure" data-system-report-code="${esc(report.report_code)}">Admin Configure</button>`:''}</div></details></td></tr>`).join(''):'<tr><td colspan="6">No matching predefined System Reports.</td></tr>'}</tbody></table>`;
+      page.querySelector('#system-report-catalog-table').innerHTML=`<table><thead><tr>${['Report Name','Report Type','Template','Value Fields','Updated','Actions'].map(title=>`<th scope="col">${title}</th>`).join('')}</tr></thead><tbody>${visible.length?visible.map(report=>`<tr><td><button type="button" data-system-report-open="${esc(report.report_code)}" title="Open ${esc(report.report_name)}">${esc(report.report_name)}</button></td><td>${esc(report.report_type)}</td><td>${esc(report.template_name)}</td><td>${esc((report.value_fields||[]).join(', '))}</td><td>${esc(report.updated)}</td><td>${report.report_code!==code?`<button type="button" data-system-report-open="${esc(report.report_code)}">Open / Run</button>`:`<details class="system-report-catalog-actions"><summary aria-label="Actions for ${esc(report.report_name)}"><i data-lucide="more-horizontal"></i>Actions</summary><div class="system-report-action-menu" role="menu"><button type="button" role="menuitem" data-system-report-action="open" data-system-report-code="${esc(report.report_code)}">Open / Run</button><div class="system-report-export-options"><span>Export</span>${[['excel','Excel'],['pdf','PDF'],['word','Word'],['powerpoint','PowerPoint']].map(([format,label])=>`<button type="button" role="menuitem" data-system-report-action="export" data-system-report-code="${esc(report.report_code)}" data-system-report-format="${format}">${label}</button>`).join('')}</div>${currentUser?.role==='Admin'?`<button type="button" role="menuitem" data-system-report-action="configure" data-system-report-code="${esc(report.report_code)}">Admin Configure</button>`:''}</div></details>`}</td></tr>`).join(''):'<tr><td colspan="6">No matching predefined System Reports.</td></tr>'}</tbody></table>`;
       page.querySelector('#system-report-catalog-pagination').innerHTML=`<span>Showing ${filtered.length?start+1:0} to ${Math.min(start+catalogState.pageSize,filtered.length)} of ${filtered.length}</span><div class="system-report-page-buttons"><button type="button" data-system-report-page="-1" ${catalogState.page<=1?'disabled':''} aria-label="Previous page">Previous</button><span>${catalogState.page} / ${pageCount}</span><button type="button" data-system-report-page="1" ${catalogState.page>=pageCount?'disabled':''} aria-label="Next page">Next</button></div>`;
       lucide.createIcons();
     }
@@ -29116,26 +29136,26 @@
       const output=[];for(const page of model.pages){if(page.kind!=='table'||!page.headers.length){output.push(page);continue;}const fixed=Math.min(3,page.headers.length),groups=[];if(page.headers.length<=maxColumns)groups.push(page.headers.map((_,index)=>index));else for(let start=fixed;start<page.headers.length;start+=maxColumns-fixed)groups.push([...Array.from({length:fixed},(_,index)=>index),...Array.from({length:Math.min(maxColumns-fixed,page.headers.length-start)},(_,index)=>start+index)]);const rowChunks=[];for(let start=0;start<page.rows.length;start+=maxRows)rowChunks.push(page.rows.slice(start,start+maxRows));if(!rowChunks.length)rowChunks.push([]);for(let groupIndex=0;groupIndex<groups.length;groupIndex++)for(let rowIndex=0;rowIndex<rowChunks.length;rowIndex++){const columns=groups[groupIndex];output.push({...page,title:page.title+(groups.length>1?` (columns ${groupIndex+1}/${groups.length})`:''),headers:columns.map(index=>page.headers[index]),rows:rowChunks[rowIndex].map(row=>columns.map(index=>row[index])),emptyMessage:page.emptyMessage});}}
       return output;
     }
-    function exportPdf(model){
+    function exportPdf(model,{name=reportName,filename=`Weekly_Monthly_Review_${model.reviewStart}_${model.reviewEnd}`,metadata=formatMetadataLine(model)}={}){
       if(!window.jspdf?.jsPDF)throw new Error('PDF library failed to load.');const pdf=new window.jspdf.jsPDF({orientation:'landscape',unit:'mm',format:'a4'}),pages=exportPageSplits(model,12,8),width=277;
-      pages.forEach((page,index)=>{if(index)pdf.addPage();const meta=formatMetadataLine(model);pdf.setFillColor(244,241,232);pdf.rect(0,0,297,210,'F');pdf.setTextColor(18,86,91);pdf.setFontSize(page.kind==='cover'?20:14);pdf.text(page.kind==='cover'?reportName:page.title,10,17,{maxWidth:width});pdf.setTextColor(64,78,80);pdf.setFontSize(8);pdf.text(meta,10,23,{maxWidth:width});let y=32;
+      pages.forEach((page,index)=>{if(index)pdf.addPage();pdf.setFillColor(244,241,232);pdf.rect(0,0,297,210,'F');pdf.setTextColor(18,86,91);pdf.setFontSize(page.kind==='cover'?20:14);pdf.text(page.kind==='cover'?name:page.title,10,17,{maxWidth:width});pdf.setTextColor(64,78,80);pdf.setFontSize(8);pdf.text(metadata,10,23,{maxWidth:width});let y=32;
         if(page.kind==='cover'||page.kind==='divider'||page.kind==='summary'){for(const line of page.summary||[]) {const lines=pdf.splitTextToSize(line,width);pdf.text(lines,12,y);y+=lines.length*5+3;}if(page.kpis){pdf.setFontSize(9);for(let start=0;start<page.kpis.length;start+=4){pdf.text(page.kpis.slice(start,start+4).map(([label,value])=>`${label}: ${value}`).join('     '),12,y);y+=8;}}}
         if(page.headers?.length){const colWidth=width/page.headers.length;pdf.setFontSize(Math.max(5,Math.min(8,70/page.headers.length)));const draw=(row,header=false)=>{const lines=row.map(value=>pdf.splitTextToSize(key(value),colWidth-2));const height=Math.max(5,...lines.map(item=>item.length*3.2+2));pdf.setFillColor(header?18:255,header?86:255,header?91:255);if(header)pdf.setTextColor(255,255,255);else pdf.setTextColor(35,50,53);lines.forEach((items,col)=>{pdf.rect(10+col*colWidth,y,colWidth,height,'FD');pdf.text(items,11+col*colWidth,y+3.5);});y+=height;};draw(page.headers,true);for(const row of page.rows||[]){if(y>190){pdf.addPage();y=18;draw(page.headers,true);}draw(row,false);}if(!page.rows?.length){pdf.setTextColor(70,85,88);pdf.text(page.emptyMessage||'No report data found.',12,y+6);}}
-        pdf.setFontSize(7);pdf.setTextColor(80,95,97);pdf.text(`${reportName} | ${index+1} / ${pages.length}`,10,204);
-      });pdf.save(`Weekly_Monthly_Review_${model.reviewStart}_${model.reviewEnd}.pdf`);
+        pdf.setFontSize(7);pdf.setTextColor(80,95,97);pdf.text(`${name} | ${index+1} / ${pages.length}`,10,204);
+      });pdf.save(`${filename}.pdf`);
     }
-    async function exportWord(model){
-      if(!window.docx)throw new Error('Word library failed to load.');const {Document,Packer,Paragraph,Table,TableRow,TableCell,WidthType,PageBreak}=window.docx,children=[];children.push(new Paragraph({text:reportName,heading:'Title'}),new Paragraph({text:formatMetadataLine(model)}));
+    async function exportWord(model,{name=reportName,filename=`Weekly_Monthly_Review_${model.reviewStart}_${model.reviewEnd}`,metadata=formatMetadataLine(model)}={}){
+      if(!window.docx)throw new Error('Word library failed to load.');const {Document,Packer,Paragraph,Table,TableRow,TableCell,WidthType,PageBreak}=window.docx,children=[];children.push(new Paragraph({text:name,heading:'Title'}),new Paragraph({text:metadata}));
       for(const page of exportPageSplits(model,12,8)){children.push(new Paragraph({text:page.title,heading:'Heading1'}));if(page.summary)for(const text of page.summary)children.push(new Paragraph({text}));if(page.kpis)for(const [label,value] of page.kpis)children.push(new Paragraph({text:`${label}: ${value}`}));if(page.headers?.length){const rows=[page.headers,...(page.rows.length?page.rows:[['-']])].map((row,index)=>new TableRow({tableHeader:index===0,children:row.map(value=>new TableCell({children:[new Paragraph({text:key(value)||'-'})]}))}));children.push(new Table({width:{size:100,type:WidthType.PERCENTAGE},rows}));}children.push(new Paragraph({children:[new PageBreak()]}));}
-      const doc=new Document({sections:[{properties:{page:{size:{orientation:'landscape',width:16838,height:11906},margin:{top:720,bottom:720,left:720,right:720}}},children}]}),blob=await Packer.toBlob(doc),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`Weekly_Monthly_Review_${model.reviewStart}_${model.reviewEnd}.docx`;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      const doc=new Document({sections:[{properties:{page:{size:{orientation:'landscape',width:16838,height:11906},margin:{top:720,bottom:720,left:720,right:720}}},children}]}),blob=await Packer.toBlob(doc),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`${filename}.docx`;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
     }
-    function exportPowerPoint(model){
-      if(!window.PptxGenJS)throw new Error('PowerPoint library failed to load.');const pptx=new window.PptxGenJS();pptx.layout='LAYOUT_WIDE';pptx.author=currentUser?.name||'';pptx.subject=formatMetadataLine(model);pptx.title=reportName;
-      for(const page of exportPageSplits(model,9,8)){const slide=pptx.addSlide();slide.background={color:'F4F1E8'};slide.addText(page.kind==='cover'?reportName:page.title,{x:.45,y:.3,w:12.4,h:.55,fontFace:'Aptos Display',fontSize:page.kind==='cover'?26:19,bold:true,color:'74313B'});slide.addText(formatMetadataLine(model),{x:.45,y:.92,w:12.2,h:.35,fontSize:8,color:'516368'});let y=1.45;
+    function exportPowerPoint(model,{name=reportName,filename=`Weekly_Monthly_Review_${model.reviewStart}_${model.reviewEnd}`,metadata=formatMetadataLine(model)}={}){
+      if(!window.PptxGenJS)throw new Error('PowerPoint library failed to load.');const pptx=new window.PptxGenJS();pptx.layout='LAYOUT_WIDE';pptx.author=currentUser?.name||'';pptx.subject=metadata;pptx.title=name;
+      for(const page of exportPageSplits(model,9,8)){const slide=pptx.addSlide();slide.background={color:'F4F1E8'};slide.addText(page.kind==='cover'?name:page.title,{x:.45,y:.3,w:12.4,h:.55,fontFace:'Aptos Display',fontSize:page.kind==='cover'?26:19,bold:true,color:'74313B'});slide.addText(metadata,{x:.45,y:.92,w:12.2,h:.35,fontSize:8,color:'516368'});let y=1.45;
         if(page.summary)for(const line of page.summary){slide.addText(line,{x:.7,y,w:11.9,h:.4,fontSize:12,color:'18343A',breakLine:false});y+=.5;}if(page.kpis){const chunks=[];for(let i=0;i<page.kpis.length;i+=4)chunks.push(page.kpis.slice(i,i+4));for(const chunk of chunks){slide.addText(chunk.map(([label,value])=>`${label}: ${value}`).join('     '),{x:.65,y,w:12,h:.45,fontSize:12,bold:true,color:'12565B'});y+=.52;}}
         if(page.headers?.length){const rows=[page.headers,...(page.rows.length?page.rows:[['-']])].map((row,index)=>row.map(value=>({text:key(value)||'-',options:{bold:index===0,fill:index===0?'12565B':undefined,color:index===0?'FFFFFF':'18343A',fontSize:Math.max(5,Math.min(9,60/page.headers.length))}})));slide.addTable(rows,{x:.4,y,w:12.5,h:5.4,fontSize:Math.max(5,Math.min(9,60/page.headers.length)),border:{pt:.4,color:'C8D0CC'},margin:.04,autoPage:true,autoPageRepeatHeader:true,autoPageSlideStartY:1.5});}
-        slide.addText(`${reportName} | ${pptx._slides.length}`,{x:.45,y:7.15,w:12,h:.2,fontSize:7,color:'607174'});
-      }return pptx.writeFile({fileName:`Weekly_Monthly_Review_${model.reviewStart}_${model.reviewEnd}.pptx`});
+        slide.addText(`${name} | ${pptx._slides.length}`,{x:.45,y:7.15,w:12,h:.2,fontSize:7,color:'607174'});
+      }return pptx.writeFile({fileName:`${filename}.pptx`});
     }
     function printPreview(model){
       if(!currentUser)throw new Error('Sign in to print System Reports.');
@@ -29192,7 +29212,21 @@
         if(button.id==='sr-back-catalog'){await showCatalog();return;}
         if(button.id==='system-report-catalog-refresh'){renderCatalog();return;}
         if(button.dataset.systemReportPage){catalogState.page=Math.max(1,catalogState.page+Number(button.dataset.systemReportPage));renderCatalog();return;}
-        if(button.dataset.systemReportOpen){await showPage();return;}
+        if(button.dataset.systemReportOpen){
+          if(button.dataset.systemReportOpen==='DELIVERY_ROADMAP'){
+            if(!currentUser||!window.deliveryRbac?.enabled('reporting')||!window.deliveryRbac.state.snapshot)throw new Error('Verified reporting access is required to open Delivery Roadmap.');
+            const panel=deliveryRoadmap.open(root(),{initiatives:projects,programs,
+              canRead:id=>window.deliveryRbac.can('initiative',id),status:evaluateInitiativeStatus,
+              engineerName:(id,fallback)=>engineerAssignments.display(id,fallback),
+              priority:priorityFor,milestoneStatus:rawStatus,canReadMilestone:id=>window.deliveryRbac.can('milestone',id),
+              exportFormats:{pdf:exportPdf,word:exportWord,powerpoint:exportPowerPoint},
+              today:localToday(),back:showCatalog});
+            ensureCatalog().hidden=true;
+            const weekly=root().querySelector('#system-report-view');if(weekly)weekly.hidden=true;
+            panel.querySelector('h2').focus();window.scrollTo(0,0);
+          }else await showPage();
+          return;
+        }
         if(button.dataset.systemReportAction){
           const report=systemReportCatalog.find(item=>item.report_code===button.dataset.systemReportCode);if(!report)throw new Error('This predefined System Report is unavailable.');
           button.closest('details')?.removeAttribute('open');
@@ -29208,7 +29242,10 @@
         if(button.id==='sr-config-open'){openConfig();return;}if(button.id==='sr-config-close'){document.getElementById('sr-config-dialog').close();return;}if(button.id==='sr-config-save'){await saveConfig();return;}if(button.id==='sr-config-sql'){showSql();return;}
         if(button.dataset.srPage!==undefined){const requested=button.dataset.srPage;state.pageIndex=requested==='next'?Math.min(state.model.pages.length-1,state.pageIndex+1):requested==='-1'?Math.max(0,state.pageIndex-1):Math.max(0,Math.min(state.model.pages.length-1,Number(requested)));renderCurrentPage();return;}
         if(button.dataset.srFit){const widthFit=Math.min(1.15,Math.max(.35,(document.getElementById('sr-preview-shell').clientWidth-48)/1120)),pageFit=Math.min(widthFit,Math.max(.35,(window.innerHeight-230)/792));state.zoom=String(button.dataset.srFit==='width'?widthFit:pageFit);renderCurrentPage();return;}
-      }catch(error){setStatus(error.message||'Unable to complete the System Report action.',true);}
+      }catch(error){
+        if(button.dataset.systemReportOpen==='DELIVERY_ROADMAP')showToast(error.message,'error');
+        else setStatus(error.message||'Unable to complete the System Report action.',true);
+      }
     }
     async function initialize(){
       ensurePage();if(!currentUser){setStatus('Sign in to run System Reports.',true);return;}
@@ -29220,6 +29257,7 @@
     function activateNavigation(view){document.querySelectorAll('.workspace-page-link').forEach(button=>{const active=button.id===`workspace-nav-${view}`;button.classList.toggle('bg-slate-800',active);button.classList.toggle('text-indigo-300',active);button.classList.toggle('text-slate-400',!active);});}
     async function showPage(){
       if(!currentUser){setStatus('Sign in to run System Reports.',true);return;}
+      deliveryRoadmap.close();
       const hiddenElements=typeof getWorkspaceOverviewElements==='function'?getWorkspaceOverviewElements():[];hiddenElements.forEach(element=>{element.dataset.reportWorkspaceHidden='true';element.classList.add('hidden');});
       for(const id of ['workspace-flat-page','analytics-page','report-builder-page','custom-reports-page','overview-control-bar','overview-selection-actions'])document.getElementById(id)?.classList.add('hidden');
       document.getElementById('overview-selection-actions')?.remove();document.body.classList.add('report-workspace-active');currentWorkspaceView='system_reports';root().classList.remove('hidden');const title=document.getElementById('workspace-page-title');if(title)title.textContent='System Reports';
@@ -29228,19 +29266,429 @@
     }
     async function showCatalog(){
       if(!currentUser)return;
+      deliveryRoadmap.close();
       const hiddenElements=typeof getWorkspaceOverviewElements==='function'?getWorkspaceOverviewElements():[];hiddenElements.forEach(element=>{element.dataset.reportWorkspaceHidden='true';element.classList.add('hidden');});
       for(const id of ['workspace-flat-page','analytics-page','report-builder-page','custom-reports-page','overview-control-bar','overview-selection-actions'])document.getElementById(id)?.classList.add('hidden');
       document.getElementById('overview-selection-actions')?.remove();document.body.classList.add('report-workspace-active');currentWorkspaceView='system_reports';root().classList.remove('hidden');const title=document.getElementById('workspace-page-title');if(title)title.textContent='System Reports';
       for(const id of ['btn-page-import','btn-page-export','btn-new-program','btn-new-project']){const button=document.getElementById(id);if(button)button.style.display='none';}
       activateNavigation('system_reports');await initialize();const view=root().querySelector('#system-report-view');if(view)view.hidden=true;ensureCatalog().hidden=false;renderCatalog();window.scrollTo(0,0);
     }
-    function closePage(){root()?.classList.add('hidden');document.body.classList.remove('system-report-printing');}
+    function closePage(){deliveryRoadmap.close();root()?.classList.add('hidden');document.body.classList.remove('system-report-printing');}
     const previousWorkspace=window.showWorkspaceView,previousAnalytics=window.showAnalyticsView;
     window.showWorkspaceView=function(view){if(view==='system_reports')return showCatalog();closePage();return previousWorkspace.apply(this,arguments);};
     window.showAnalyticsView=function(){closePage();return previousAnalytics.apply(this,arguments);};
     root()?.addEventListener('input',onCatalogInput);root()?.addEventListener('change',onChange);root()?.addEventListener('click',onClick);
     window.weeklyMonthlyReviewSystemReport={code,defaults,periods,calendarDate,buildModel,loadData,run:runReport,export:exportCurrent,print:printPreview,getModel:()=>state.model,show:showPage,showCatalog,open:showPage,invalidateAccess(){state.runSequence++;state.user=null;state.data=null;state.model=null;state.params=null;if(document.getElementById('sr-report-page'))invalidatePreview();},resetFilters(){initParams();invalidatePreview();state.params=null;setStatus('Report filters reset.');},resetCatalogFilters(){catalogState.search='';catalogState.reportType='';catalogState.reviewType='';catalogState.page=1;renderCatalog();}};
     supabaseClient.auth.onAuthStateChange(event=>{if(event==='SIGNED_OUT'){state.data=null;state.model=null;state.params=null;state.config=defaults();state.configAvailable=false;state.user=null;closePage();}});
+  })();
+  </script>
+  <style id="delivery-roadmap-style">
+    #delivery-roadmap{min-width:0}
+    #delivery-roadmap .roadmap-toolbar,#delivery-roadmap .roadmap-export{display:flex;align-items:center;gap:.5rem}
+    #delivery-roadmap .roadmap-toolbar{flex-wrap:wrap;margin-bottom:.5rem}
+    #delivery-roadmap .roadmap-export{margin-inline-start:auto}
+    #delivery-roadmap [data-roadmap-format]{width:auto}
+    #delivery-roadmap input[type="checkbox"]{width:auto;flex:none;padding:0;appearance:auto}
+    #delivery-roadmap .roadmap-filter-choices{max-height:10rem;overflow:auto}
+    #delivery-roadmap [data-roadmap-export-status]:empty{display:none}
+    #delivery-roadmap .roadmap-scroll{max-width:100%;max-height:65vh;overflow:auto;--roadmap-border:#cbd5e1;border:1px solid var(--roadmap-border);border-radius:.75rem;--roadmap-label:min(10rem,34vw)}
+    #delivery-roadmap .roadmap-table{width:max-content;min-width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;text-align:left;font-size:.8125rem}
+    #delivery-roadmap .roadmap-table :is(th,td){border:solid var(--roadmap-border);border-width:0 1px 1px 0}
+    #delivery-roadmap .roadmap-table tr > :last-child{border-right:0}
+    #delivery-roadmap .roadmap-table tbody:last-child tr:last-child > *{border-bottom:0}
+    #delivery-roadmap .roadmap-table thead{position:sticky;top:0;z-index:3;color:#fff;background:#1e3a5f}
+    #delivery-roadmap .roadmap-label{position:sticky;left:0;z-index:2;width:var(--roadmap-label);max-width:var(--roadmap-label);padding:.45rem .65rem;background:#fff;overflow-wrap:anywhere}
+    #delivery-roadmap thead .roadmap-label{background:#1e3a5f}
+    #delivery-roadmap .roadmap-detail{padding:.45rem .65rem;overflow-wrap:anywhere}
+    #delivery-roadmap .roadmap-cr{width:6.5rem;min-width:6.5rem}
+    #delivery-roadmap .roadmap-name{width:15rem;min-width:15rem}
+    #delivery-roadmap .roadmap-fullscreen{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:1rem;background:#fff}
+    #delivery-roadmap .roadmap-fullscreen[open]{display:flex;flex-direction:column}
+    #delivery-roadmap .roadmap-fullscreen [data-roadmap-chart-shell]{display:contents}
+    #delivery-roadmap .roadmap-fullscreen [data-roadmap-chart]{flex:1;min-height:0}
+    #delivery-roadmap .roadmap-fullscreen .roadmap-scroll{max-height:100%}
+    html[data-theme="dark"] #delivery-roadmap .roadmap-fullscreen{background:#171d25;color:#e7edf3}
+    #delivery-roadmap .roadmap-axis{display:flex;text-align:center}
+    #delivery-roadmap .roadmap-axis span{display:block;padding:.2rem 0;border-right:1px solid var(--roadmap-border);font-weight:600;white-space:nowrap;font-size:.7rem}
+    #delivery-roadmap .roadmap-axis span:last-child{border-right:0}
+    #delivery-roadmap .roadmap-axis:first-child{border-bottom:1px solid var(--roadmap-border)}
+    #delivery-roadmap .roadmap-lane{position:relative;background-color:#f8fafc;background-image:var(--roadmap-grid)}
+    #delivery-roadmap .roadmap-group .roadmap-label,#delivery-roadmap .roadmap-group .roadmap-lane{background-color:#eaf0fc}
+    #delivery-roadmap .roadmap-today{position:absolute;top:0;bottom:0;border-left:2px solid #dc2626;pointer-events:none}
+    #delivery-roadmap .roadmap-bar{position:absolute;min-width:2px;top:50%;transform:translateY(-50%);height:.85rem;border-radius:.3rem;background:var(--roadmap-color)}
+    #delivery-roadmap .roadmap-summary-bar{height:1rem}
+    #delivery-roadmap progress{width:100%;height:.45rem;accent-color:#4f46e5}
+    html[data-theme="dark"] #delivery-roadmap .roadmap-scroll{--roadmap-border:#485461}
+    html[data-theme="dark"] #delivery-roadmap .roadmap-label{background:#20262e}
+    html[data-theme="dark"] #delivery-roadmap thead .roadmap-label{background:#1e3a5f}
+    html[data-theme="dark"] #delivery-roadmap .roadmap-lane{background-color:#171d25}
+    html[data-theme="dark"] #delivery-roadmap .roadmap-group :is(.roadmap-label,.roadmap-lane){background-color:#252e40}
+  </style>
+  <script id="delivery-roadmap-report">
+  const deliveryRoadmap=(()=>{
+    const dayMs=86400000, unassigned='';
+    const palette=['#4f46e5','#475569','#a21caf','#b45309','#0369a1','#be123c'];
+    const completedColor='#15803d';
+    const monthName=new Intl.DateTimeFormat('en',{month:'short',year:'2-digit',timeZone:'UTC'});
+    const fields={resource:'Resource',program:'Program',vertical:'Department / Vertical',type:'Initiative Type',
+      deliveryMethod:'Delivery Method',status:'Initiative Status',milestoneStatuses:'Milestone Status',
+      businessOwner:'Business Owner',assignedTo:'Assigned To',priority:'Priority'};
+    const fixedChoices={assignment:[['assigned','Assigned'],['unassigned','Unassigned']],
+      scope:[['active','Active'],['archived','Archived']]};
+    const choiceLabels={...fields,assignment:'Assignments',scope:'Active / Archived Scope'};
+    const groupingLabels={assignedTo:'Assigned To',businessOwner:'Business Owner',functional:'Functional User',technical:'Technical User'};
+    const clean=value=>String(value??'').trim();
+    const fold=value=>clean(value).toLowerCase();
+    const filterFields=Object.keys(fields);
+    const dateDay=value=>{
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(value||''))return null;
+      const stamp=Date.parse(value);
+      return Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===value?stamp/dayMs:null;
+    };
+    const iso=day=>new Date(day*dayMs).toISOString().slice(0,10);
+    const dateAt=(year,month,day)=>Date.UTC(year,month,day)/dayMs;
+    const sortText=(a,b)=>a.localeCompare(b,undefined,{numeric:true});
+    const isArchived=row=>row.isActive===false||row.is_active===false||['deleted','archived','inactive'].includes(fold(row.recordStatus??row.record_status));
+    const inScope=(row,scope)=>scope==='all'||(scope==='archived'?row.archived:!row.archived&&!row.cancelled);
+    const e=value=>escapeHtml(String(value??''));
+    const isCompletedStatus=value=>['done','complete','completed'].includes(fold(value));
+    const initiativeBarColor=(row,color)=>row.actualEnd!==null&&/^(done|completed)$/i.test(clean(row.status))?completedColor:color;
+
+    function assignments({initiatives,programs,canRead,status,engineerName,priority,milestoneStatus,canReadMilestone},grouping='assignedTo'){
+      const programById=new Map(programs.map(program=>[String(program.id),program.name]));
+      const names=new Map(),rows=[];
+      for(const initiative of initiatives){
+        if(!canRead(initiative.id))continue;
+        const resources=new Set();
+        const engineerField=grouping==='functional'?'functional_engineer':grouping==='technical'?'technical_engineer':null;
+        const engineerId=engineerField?initiative[`${engineerField}_id`]:null;
+        const people=engineerField
+          ? (clean(engineerId)?[engineerName(engineerId,initiative[`${engineerField}_name`])]:[])
+          : clean(initiative[grouping]).split(/[,;]/);
+        for(const name of people.map(clean)){
+          if(!name||/^(-+|n\/a|unassigned)$/i.test(name))continue;
+          const key=engineerField?String(engineerId):fold(name);
+          if(!names.has(key))names.set(key,name);
+          resources.add(key);
+        }
+        if(!resources.size)resources.add(unassigned);
+        const start=dateDay(initiative.revisedStartDate)??dateDay(initiative.startDate);
+        const end=dateDay(initiative.revisedEndDate)??dateDay(initiative.targetEndDate);
+        const actualEnd=dateDay(initiative.actualEndDate);
+        const initiativeStatus=status(initiative)||'Unspecified';
+        const completed=actualEnd!==null||[initiativeStatus,initiative.status,initiative.rawStatus,initiative.persistedStatus].some(isCompletedStatus);
+        const milestoneStatuses=(initiative.milestones||[]).filter(milestone=>canReadMilestone(milestone.id)).map(milestone=>({
+          value:milestoneStatus(milestone),archived:isArchived(milestone),
+          cancelled:['cancelled','canceled','removed'].includes(fold(milestone.status||milestone.rawStatus||milestone.persistedStatus))
+        }));
+        const row={id:initiative.id,name:initiative.name||'Untitled initiative',cr:clean(initiative.crNo),
+          program:programById.get(String(initiative.programId))||'Unmapped',vertical:clean(initiative.vertical)||'Unspecified',
+          type:clean(initiative.type)||'Unspecified',status:initiativeStatus,
+          deliveryMethod:clean(initiative.deliveryMethod),businessOwner:clean(initiative.businessOwner),assignedTo:clean(initiative.assignedTo),
+          priority:priority(initiative),milestoneStatuses,archived:isArchived(initiative),
+          cancelled:['cancelled','canceled','removed'].includes(fold(initiative.status||initiative.rawStatus||initiative.persistedStatus)),
+          start,end,actualEnd,completed,scheduled:start!==null&&end!==null&&start<=end};
+        for(const resource of resources)rows.push({...row,resource,resourceName:names.get(resource)||'Unassigned'});
+      }
+      return rows;
+    }
+
+    function timeline(from,to){
+      const start=dateDay(from),end=dateDay(to);
+      if(start===null||end===null||end<start)throw new Error('Enter a valid start and end date, with the start on or before the end.');
+      const days=end-start+1;
+      if(days>731)throw new Error('Choose a date range of no more than 731 days.');
+      const months=[],weeks=[];
+      for(let first=start;first<=end;){
+        const d=new Date(first*dayMs),year=d.getUTCFullYear(),month=d.getUTCMonth();
+        const last=Math.min(end,dateAt(year,month+1,1)-1);
+        const firstWeek=weeks.length;
+        for(let left=first;left<=last;){
+          const week=Math.floor((new Date(left*dayMs).getUTCDate()-1)/7)+1;
+          const right=Math.min(last,dateAt(year,month,week*7));
+          weeks.push({label:`W${week}`,start:left,end:right});
+          left=right+1;
+        }
+        months.push({label:monthName.format(d),count:weeks.length-firstWeek});
+        first=last+1;
+      }
+      return {start,end,days,months,weeks};
+    }
+
+    function timelinePosition(axis,day){
+      const index=axis.weeks.findIndex(week=>day<week.end+1);
+      if(index===-1)return 100;
+      const week=axis.weeks[index];
+      return 100*(index+(Math.max(day,week.start)-week.start)/(week.end-week.start+1))/axis.weeks.length;
+    }
+
+    function report(rows,filters,axis){
+      const groups=new Map(),initiatives=new Set(),query=fold(filters.query);
+      const scopes=filters.scope??['active'],scope=scopes.length===2?'all':scopes[0];
+      let assigned=0,missing=0,unscheduled=0;
+      for(const row of rows){
+        if(!scope||!inScope(row,scope))continue;
+        if(filters.assignment?.length&&!filters.assignment.includes(row.resource?'assigned':'unassigned'))continue;
+        if(filterFields.some(field=>filters[field]?.length&&(field==='milestoneStatuses'
+          ? !row.milestoneStatuses.some(item=>filters[field].includes(item.value)&&inScope(item,scope))
+          : !filters[field].includes(row[field]))))continue;
+        if(query&&!fold([row.name,row.cr,row.resourceName,row.program].join(' ')).includes(query))continue;
+        if(row.scheduled&&(row.start>axis.end||row.end<axis.start)||!row.scheduled&&filters.scheduledOnly)continue;
+        if(!groups.has(row.resource))groups.set(row.resource,{key:row.resource,name:row.resourceName,rows:[],span:null});
+        const group=groups.get(row.resource);
+        group.rows.push(row);
+        if(row.scheduled){
+          if(!group.span)group.span={start:row.start,end:row.end,scheduled:true};
+          else{
+            group.span.start=Math.min(group.span.start,row.start);
+            group.span.end=Math.max(group.span.end,row.end);
+          }
+        }
+        initiatives.add(row.id);
+        if(row.resource)assigned++;else missing++;
+        if(!row.scheduled)unscheduled++;
+      }
+      const ordered=[...groups.values()].sort((a,b)=>Number(!a.key)-Number(!b.key)||sortText(a.name,b.name));
+      for(const group of ordered)group.rows.sort((a,b)=>(a.start??Infinity)-(b.start??Infinity)||sortText(a.name,b.name));
+      return {groups:ordered,total:assigned+missing,assigned,unassigned:missing,resources:groups.size-Number(groups.has(unassigned)),initiatives:initiatives.size,unscheduled};
+    }
+
+    const metricValues=model=>[['Total assignments',model.total],['Assigned',model.assigned],['Unassigned',model.unassigned],['Resources',model.resources]];
+    function exportData(model,axis,grouping,filterSummary){
+      const headers=[groupingLabels[grouping],'CR No.','Initiative name','Status','Start','End'];
+      const dates=row=>row?.scheduled?[iso(row.start),iso(row.end)]:['',''];
+      const entries=model.groups.flatMap((group,index)=>{
+        const color=group.key?palette[index%palette.length]:'#64748b';
+        return [
+          {values:[group.name,'',`Overall schedule (${group.rows.length})`,'',...dates(group.span)],schedule:group.span,color},
+          ...group.rows.map(row=>({values:[group.name,row.cr,row.name,row.status,...dates(row)],schedule:row,color:initiativeBarColor(row,color)}))
+        ];
+      });
+      const metadata=`Period: ${iso(axis.start)} to ${iso(axis.end)} | Group by: ${groupingLabels[grouping]}`;
+      return {headers,entries,metadata,filename:`Delivery_Roadmap_${iso(axis.start)}_${iso(axis.end)}`,pages:[
+        {kind:'cover',title:'Delivery Roadmap',summary:filterSummary.length?filterSummary:['No additional filters'],kpis:metricValues(model)},
+        {kind:'table',title:'Delivery Roadmap schedules',headers,rows:entries.map(entry=>entry.values),emptyMessage:'No initiatives match these filters.'}
+      ]};
+    }
+
+    async function exportGanttExcel(data,axis){
+      if(!window.ExcelJS)throw new Error('Excel library failed to load.');
+      const workbook=new window.ExcelJS.Workbook();
+      workbook.title='Delivery Roadmap';
+      const summary=workbook.addWorksheet('Summary');
+      summary.addRows([['Delivery Roadmap'],[data.metadata],...data.pages[0].summary.map(value=>[value]),[],...data.pages[0].kpis]);
+      summary.getColumn(1).width=54;
+      const schedule=workbook.addWorksheet('Roadmap',{views:[{state:'frozen',xSplit:3,ySplit:1}]});
+      const header=schedule.addRow([...data.headers,...axis.weeks.map(week=>`${week.label} | ${iso(week.start)}`)]);
+      header.font={bold:true};
+      [23,15,42,15,14,14,...axis.weeks.map(()=>21)].forEach((width,index)=>{schedule.getColumn(index+1).width=width;});
+      for(const entry of data.entries){
+        const row=schedule.addRow(entry.values);
+        if(!entry.schedule?.scheduled)continue;
+        axis.weeks.forEach((week,index)=>{
+          if(week.start<=entry.schedule.end&&week.end>=entry.schedule.start){
+            row.getCell(data.headers.length+index+1).fill={type:'pattern',pattern:'solid',fgColor:{argb:`FF${entry.color.slice(1).toUpperCase()}`}};
+          }
+        });
+      }
+      const buffer=await workbook.xlsx.writeBuffer();
+      saveAsBlob(new Blob([buffer],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),`${data.filename}.xlsx`);
+    }
+
+    function open(host,options){
+      close();
+      const today=dateDay(options.today);
+      const date=new Date(today*dayMs),year=date.getUTCFullYear(),month=date.getUTCMonth();
+      const from=iso(dateAt(year,month-1,1)),to=iso(dateAt(year,month+5,1)-1);
+      const panel=document.createElement('section');
+      panel.id='delivery-roadmap';
+      panel.className='space-y-4';
+      panel.innerHTML=`<header class="rounded-xl bg-indigo-700 p-4 text-white sm:p-6">
+        <button type="button" data-roadmap-action="back" class="rounded border px-3 py-1.5 text-sm">Back to System Reports</button>
+        <h2 tabindex="-1" class="mt-3 text-2xl font-bold">Delivery Roadmap</h2>
+        <p class="text-sm">Weekly initiative schedules by resource. Revised dates take precedence over planned dates.</p></header>
+        <details open class="rounded-xl border bg-white p-4">
+          <summary class="cursor-pointer font-semibold">Key metrics <span data-roadmap-count></span></summary>
+          <div data-roadmap-metrics class="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4"></div>
+        </details>
+        <details open class="rounded-xl border bg-white p-4"><summary class="cursor-pointer font-semibold">Filters</summary>
+          <form class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <label class="text-sm">Group by<select name="grouping" class="block w-full rounded border border-slate-300 p-2">${Object.entries(groupingLabels).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label>
+            <label class="text-sm">Search<input name="query" type="search" placeholder="Initiative, CR, resource or program" class="block w-full rounded border border-slate-300 p-2"></label>
+            <label class="text-sm">From<input name="from" type="date" required value="${from}" class="block w-full rounded border border-slate-300 p-2"></label>
+            <label class="text-sm">To<input name="to" type="date" required value="${to}" class="block w-full rounded border border-slate-300 p-2"></label>
+            ${Object.entries(choiceLabels).map(([field,label])=>`<details data-roadmap-filter="${field}" class="self-start rounded border border-slate-300 p-2 text-sm">
+              <summary class="cursor-pointer">${label} <span data-roadmap-selection></span></summary>
+              <div class="roadmap-filter-choices mt-2" role="group" aria-label="${label}"></div>
+            </details>`).join('')}
+            <label class="flex items-center gap-2 text-sm"><input name="scheduledOnly" type="checkbox"> Hide initiatives without valid dates</label>
+            <div class="flex flex-wrap gap-2"><button class="rounded bg-indigo-700 px-3 py-2 text-sm text-white" type="submit">Apply filters</button><button class="rounded border px-3 py-2 text-sm" type="reset">Reset</button></div>
+          </form>
+        </details>
+        <p role="status" data-roadmap-status class="text-sm"></p>
+        <div data-roadmap-chart-home><div data-roadmap-chart-shell class="contents">
+          <div class="roadmap-toolbar">
+            <button type="button" data-roadmap-action="expand" class="rounded border bg-white px-3 py-1.5 text-sm">Expand all</button>
+            <button type="button" data-roadmap-action="collapse" class="rounded border bg-white px-3 py-1.5 text-sm">Collapse all</button>
+            <button type="button" data-roadmap-action="fullscreen" class="rounded border bg-white px-3 py-1.5 text-sm">Full screen</button>
+            <div class="roadmap-export">
+              <select data-roadmap-format aria-label="Export format" class="rounded border border-slate-300 p-2 text-sm">
+                <option value="excel">Excel</option><option value="pdf">PDF</option><option value="word">Word</option><option value="powerpoint">PowerPoint</option>
+              </select>
+              <button type="button" data-roadmap-action="export" class="rounded bg-indigo-700 px-3 py-2 text-sm text-white">Export</button>
+            </div>
+          </div>
+          <p data-roadmap-export-status role="status" class="text-sm"></p>
+          <div data-roadmap-chart></div>
+        </div></div><dialog class="roadmap-fullscreen" aria-label="Full-screen Delivery Roadmap"></dialog>`;
+      host.append(panel);
+      const form=panel.querySelector('form'),status=panel.querySelector('[data-roadmap-status]'),chart=panel.querySelector('[data-roadmap-chart]');
+      let grouping=form.elements.grouping.value,rows=assignments(options,grouping);
+      const choiceGroups=new Map([...form.querySelectorAll('[data-roadmap-filter]')].map(group=>[group.dataset.roadmapFilter,group]));
+      const checkedChoices=group=>[...group.querySelectorAll('input:checked')];
+      function updateSelection(group){
+        const count=checkedChoices(group).length;
+        group.querySelector('[data-roadmap-selection]').textContent=`(${count?`${count} selected`:group.dataset.roadmapFilter==='scope'?'None':'All'})`;
+      }
+      function updateChoices(field){
+        const group=choiceGroups.get(field);
+        const choices=fixedChoices[field]||[...new Map(rows.flatMap(row=>field==='milestoneStatuses'
+          ? row.milestoneStatuses.filter(item=>item.value).map(item=>[item.value,item.value])
+          : field==='resource'?[[row.resource,row.resourceName]]:row[field]?[[row[field],row[field]]]:[]))]
+          .sort((a,b)=>sortText(a[1],b[1]));
+        group.querySelector('.roadmap-filter-choices').innerHTML=choices.map(([value,name])=>
+          `<label class="flex items-center gap-2 py-1"><input type="checkbox" name="${field}" value="${e(value)}"${field==='scope'&&value==='active'?' checked':''}><span class="break-words min-w-0">${e(name)}</span></label>`
+        ).join('')||'<p>No values available</p>';
+        updateSelection(group);
+      }
+      choiceGroups.forEach((group,field)=>updateChoices(field));
+      const expanded=new Set();
+      const dialog=panel.querySelector('dialog'),shell=panel.querySelector('[data-roadmap-chart-shell]');
+      const fullscreenButton=shell.querySelector('[data-roadmap-action="fullscreen"]');
+      dialog.addEventListener('close',()=>{
+        panel.querySelector('[data-roadmap-chart-home]').append(shell);
+        fullscreenButton.textContent='Full screen';
+        if(panel.isConnected)fullscreenButton.focus();
+      });
+      let model,axis,filterSummary=[];
+      const exportButton=panel.querySelector('[data-roadmap-action="export"]'),exportStatus=panel.querySelector('[data-roadmap-export-status]');
+      const position=day=>timelinePosition(axis,day);
+      const marker=()=>today>=axis.start&&today<=axis.end?`<span aria-hidden="true" class="roadmap-today" style="left:${position(today+.5)}%"></span>`:'';
+      const deviationLabel=days=>`Deviation in days: ${days===null?'Not available':days>0?`+${days}`:days}`;
+      const initiativeDetails=row=>[
+        `Initiative Name: ${row.name}`,`CR No: ${row.cr||'No CR'}`,`Status: ${row.status}`,
+        `Start Date: ${iso(row.start)}`,`Deadline: ${iso(row.end)}`,
+        deviationLabel(row.actualEnd!==null?row.actualEnd-row.end:row.completed?null:Math.max(0,today-row.end))
+      ];
+      function groupDetails(group){
+        const scheduled=group.rows.filter(row=>row.scheduled);
+        const {start,end}=group.span;
+        const actualEnds=scheduled.flatMap(row=>row.actualEnd===null?[]:[row.actualEnd]);
+        const open=scheduled.some(row=>!row.completed);
+        const days=open?Math.max(today,...actualEnds,end)-end
+          : actualEnds.length===scheduled.length?Math.max(...actualEnds)-end:null;
+        return [`No. of Initiatives: ${group.rows.length}`,`Overall Start Date: ${iso(start)}`,
+          `Overall Deadline: ${iso(end)}`,deviationLabel(days)];
+      }
+      const layer=(row,color,details,summary=false)=>{
+        const start=Math.max(row.start,axis.start),end=Math.min(row.end,axis.end);
+        const text=details.map(e);
+        return `<span class="sr-only">${text.join('; ')}</span><span aria-hidden="true" title="${text.join('&#10;')}" class="roadmap-bar${summary?' roadmap-summary-bar':''}" style="--roadmap-color:${color};left:${position(start)}%;width:${position(end+1)-position(start)}%"></span>`;
+      };
+      function renderChart(){
+        const previous=chart.querySelector('.roadmap-scroll'),left=previous?.scrollLeft||0,top=previous?.scrollTop||0;
+        if(!model.total){chart.innerHTML='<p class="rounded-xl border bg-white p-6">No initiatives match these filters.</p>';return;}
+        const showDetails=model.groups.some(group=>expanded.has(group.key));
+        const max=Math.max(...model.groups.map(group=>group.rows.length));
+        const weekWidth=100/axis.weeks.length;
+        const stops=axis.weeks.slice(0,-1).map((week,index)=>(index+1)*weekWidth);
+        const grid=`linear-gradient(to right, transparent 0,${stops.map(position=>`transparent calc(${position}% - 1px), var(--roadmap-border) calc(${position}% - 1px), var(--roadmap-border) ${position}%, transparent ${position}%`).join(',')}${stops.length?',':''}transparent 100%)`;
+        const header=(periods,dates=false)=>`<div class="roadmap-axis">${periods.map(period=>`<span style="width:${(period.count||1)*weekWidth}%"${dates?` title="${iso(period.start)} to ${iso(period.end)}"`:''}>${period.label}</span>`).join('')}</div>`;
+        chart.innerHTML=`<div class="roadmap-scroll" tabIndex="0" role="region" aria-label="Delivery Roadmap timeline, scroll for more weeks"><table class="roadmap-table" style="--roadmap-grid:${grid}">
+          <thead><tr><th class="roadmap-label" scope="col">${groupingLabels[grouping]}</th>${showDetails?'<th class="roadmap-detail roadmap-cr" scope="col">CR No.</th><th class="roadmap-detail roadmap-name" scope="col">Initiative name</th>':''}<th aria-label="Weekly timeline" scope="col" style="min-width:${Math.max(260,axis.weeks.length*42)}px">${header(axis.months)}${header(axis.weeks,true)}</th></tr></thead>
+          ${model.groups.map((group,index)=>{
+            const color=group.key?palette[index%palette.length]:'#64748b',open=expanded.has(group.key);
+            return `<tbody><tr class="roadmap-group"><th scope="rowgroup" class="roadmap-label"><button type="button" data-roadmap-group="${index}" aria-expanded="${open}" class="w-full text-left font-semibold">${open?'&#9662;':'&#9656;'} ${e(group.name)} (${group.rows.length})</button><progress aria-label="Assignments for ${e(group.name)}" value="${group.rows.length}" max="${max}"></progress></th>${showDetails?'<td class="roadmap-detail"></td><td class="roadmap-detail"></td>':''}<td class="roadmap-lane">${group.span?layer(group.span,color,groupDetails(group),true):''}${marker()}</td></tr>
+              ${open?group.rows.map(row=>`<tr><td class="roadmap-label">${e(group.name)}</td><td class="roadmap-detail">${e(row.cr||'No CR')}</td><th scope="row" class="roadmap-detail font-normal">${e(row.name)}<span class="block text-xs text-slate-500">${e(row.status)}</span></th><td class="roadmap-lane">${row.scheduled?layer(row,initiativeBarColor(row,color),initiativeDetails(row)):'<span class="px-2">No valid schedule</span>'}${marker()}</td></tr>`).join(''):''}</tbody>`;
+          }).join('')}</table></div>`;
+        const scroll=chart.querySelector('.roadmap-scroll');scroll.scrollLeft=left;scroll.scrollTop=top;
+      }
+      function apply(){
+        const {grouping:nextGrouping,from,to,query,scheduledOnly}=Object.fromEntries(new FormData(form));
+        try{axis=timeline(from,to);}catch(error){status.textContent=error.message;return;}
+        const initial=!model||nextGrouping!==grouping;
+        if(nextGrouping!==grouping){
+          grouping=nextGrouping;
+          rows=assignments(options,grouping);
+          updateChoices('resource');
+          expanded.clear();
+        }
+        const filters={query,scheduledOnly};
+        filterSummary=[];
+        for(const [field,group] of choiceGroups){
+          const checked=checkedChoices(group);
+          filters[field]=checked.map(input=>input.value);
+          if(checked.length||field==='scope')filterSummary.push(`${choiceLabels[field]}: ${checked.map(input=>input.labels[0].textContent.trim()).join(', ')||'None'}`);
+        }
+        if(scheduledOnly)filterSummary.push('Hide unscheduled: Yes');
+        if(query)filterSummary.push(`Search: ${query}`);
+        model=report(rows,filters,axis);
+        if(initial&&model.groups.length)expanded.add(model.groups[0].key);
+        panel.querySelector('[data-roadmap-count]').textContent=`(${model.total} rows)`;
+        panel.querySelector('[data-roadmap-metrics]').innerHTML=[
+          ['Total assignments',model.total,'Includes an unassigned row for each initiative without a resource.',model.total],
+          ['Assigned',model.assigned,'One row per resource and initiative.',model.total],
+          ['Unassigned',model.unassigned,`Initiatives with no value for ${groupingLabels[grouping]}.`,model.total],
+          ['Resources',model.resources,'Distinct assigned resources.',model.assigned]
+        ].map(([label,count,desc,max])=>`<article class="min-w-0 rounded-lg border bg-slate-50 p-3"><h3 class="text-sm font-semibold">${label}</h3><p class="text-2xl font-bold">${count}</p><progress aria-label="${label}" value="${count}" max="${max||1}"></progress><p class="text-xs">${desc}</p></article>`).join('');
+        status.textContent=`${model.initiatives} distinct initiative(s). ${model.unscheduled} row(s) without a valid schedule.${today>=axis.start&&today<=axis.end?' Red line: today.':''}`;
+        renderChart();
+      }
+      async function exportCurrent(){
+        if(exportButton.disabled||!model)return;
+        exportButton.disabled=true;exportStatus.textContent='Preparing export...';
+        try{
+          const select=panel.querySelector('[data-roadmap-format]'),format=select.value;
+          const data=exportData(model,axis,grouping,filterSummary);
+          if(format==='excel')await exportGanttExcel(data,axis);
+          else await options.exportFormats[format](data,{name:'Delivery Roadmap',filename:data.filename,metadata:data.metadata});
+          exportStatus.textContent=`${select.selectedOptions[0].textContent} export generated.`;
+        }catch(error){exportStatus.textContent=`Export failed: ${error.message}`;}
+        finally{exportButton.disabled=false;}
+      }
+      form.addEventListener('submit',event=>{event.preventDefault();apply();});
+      form.addEventListener('change',event=>{
+        const group=event.target.closest('[data-roadmap-filter]');
+        if(group)updateSelection(group);
+      });
+      form.elements.grouping.addEventListener('change',apply);
+      form.addEventListener('reset',()=>queueMicrotask(()=>{
+        expanded.clear();choiceGroups.forEach(updateSelection);apply();
+      }));
+      panel.addEventListener('click',event=>{
+        const button=event.target.closest('button');if(!button)return;
+        const action=button.dataset.roadmapAction;
+        if(action==='export'){exportCurrent();return;}
+        if(action==='back'){options.back().catch(error=>showToast(error.message,'error'));return;}
+        if(action==='fullscreen'){
+          if(dialog.open)dialog.close();
+          else{dialog.append(shell);fullscreenButton.textContent='Exit full screen';dialog.showModal();fullscreenButton.focus();}
+          return;
+        }
+        if(!model)return;
+        if(action==='expand'){for(const group of model.groups)expanded.add(group.key);renderChart();}
+        else if(action==='collapse'){expanded.clear();renderChart();}
+        else if(button.dataset.roadmapGroup!==undefined){
+          const index=Number(button.dataset.roadmapGroup),key=model.groups[index].key;
+          if(expanded.has(key))expanded.delete(key);else expanded.add(key);
+          renderChart();chart.querySelector(`[data-roadmap-group="${index}"]`)?.focus({preventScroll:true});
+        }
+      });
+      apply();
+      return panel;
+    }
+    function close(){document.getElementById('delivery-roadmap')?.remove();}
+    return {open,close,assignments,timeline,timelinePosition,report};
   })();
   </script>
   <style id="daily-tracker-control-lifecycle-style">
@@ -32889,6 +33337,7 @@ COMMIT;
     }
     function reset(){
       state.request++;state.context=null;state.snapshot=null;state.user='';state.loading=null;state.departmentLoading=null;state.records.clear();state.departments=[];
+      deliveryRoadmap.close();
       document.getElementById('workspace-nav-setup').hidden=true;
       document.querySelectorAll('.rbac-dialog').forEach(dialog=>dialog.close());
     }
@@ -32904,7 +33353,7 @@ COMMIT;
         if(!context||String(context.user_id)!==user)throw new Error('Authenticated User Master access could not be verified.');
         if(state.context&&JSON.stringify(state.context)!==JSON.stringify(context)){
           state.snapshot=null;state.records.clear();await forgetOfflineAccess();
-          window.invalidateSupportTicketReads?.();window.deliveryReportBuilder?.invalidate(true);window.weeklyMonthlyReviewSystemReport?.invalidateAccess();
+          window.invalidateSupportTicketReads?.();window.deliveryReportBuilder?.invalidate(true);window.weeklyMonthlyReviewSystemReport?.invalidateAccess();deliveryRoadmap.close();
           if(window.supportTickets)window.supportTickets.state.records=[];
         }
         if(request!==state.request||String(currentUser?.id)!==user)throw new Error('Account changed while updating access rights.');
@@ -32919,7 +33368,7 @@ COMMIT;
               acceptSnapshot(cached.snapshot);state.context=cached.context;navigation();
             }
           }catch(storageError){offline.report(storageError);}
-        }else if(!disconnected(error)){state.context=null;state.snapshot=null;state.records.clear();navigation();await forgetOfflineAccess();}
+        }else if(!disconnected(error)){state.context=null;state.snapshot=null;state.records.clear();deliveryRoadmap.close();navigation();await forgetOfflineAccess();}
         throw error;
       }
       finally{if(request===state.request)state.loading=null;}
@@ -33486,8 +33935,10 @@ COMMIT;
     }
     function markSelected(){picker()?.querySelectorAll('[data-wallpaper]').forEach(node=>node.setAttribute('aria-checked',String(node.dataset.wallpaper===current())));}
     function choose(id){
-      if(!window.deliveryWallpaperPrefs.set('deliveryHubWallpaper',id)){if(typeof showToast==='function')showToast('Sign in to change your background.','error');return;}
+      if(!window.deliveryWallpaperPrefs.user){if(typeof showToast==='function')showToast('Sign in to change your background.','error');return;}
+      const saved=window.deliveryWallpaperPrefs.set('deliveryHubWallpaper',id);
       window.applyDeliveryWallpaper();markSelected();
+      if(!saved&&typeof showToast==='function')showToast('Background applied for this session. The browser did not save your preference.','info');
     }
     async function decode(file){
       if(window.createImageBitmap){try{return await createImageBitmap(file);}catch(error){}}
@@ -33553,7 +34004,7 @@ COMMIT;
       document.body.append(overlay);
       overlay.addEventListener('click',event=>{
         if(event.target===overlay){close();return;}
-        const node=event.target.closest('[data-wallpaper]');if(node)choose(node.dataset.wallpaper);
+        const node=event.target.closest('button[data-wallpaper]');if(node&&overlay.contains(node))choose(node.dataset.wallpaper);
       });
       overlay.querySelector('.wallpaper-close').onclick=close;
       const input=overlay.querySelector('[data-wallpaper-file]'),tile=overlay.querySelector('[data-wallpaper-upload]');
