@@ -708,6 +708,10 @@
       <button id="workspace-nav-custom_reports" type="button" onclick="showWorkspaceView('custom_reports')" title="Custom Reports" class="workspace-page-link sidebar-link w-full flex items-center gap-3 px-3 py-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"><i data-lucide="files" class="w-4 h-4"></i><span class="sidebar-text">Custom Reports</span></button>
     </div>
   </div>
+  <button id="workspace-nav-setup" type="button" onclick="openDeliverySetup()" hidden
+    class="sidebar-link w-full flex items-center gap-3 px-3 py-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/80" title="Setup">
+    <i data-lucide="settings-2" class="w-5 h-5 text-cyan-400 flex-shrink-0"></i><span class="sidebar-text font-medium truncate">Setup</span>
+  </button>
   <!-- Logout -->
   <div>
     <button
@@ -2161,6 +2165,7 @@
 
     <script src="delivery-import-common.js"></script>
     <script src="tracker-multi-filters.js"></script>
+    <script src="delivery-deployment-config.js"></script>
     <script id="delivery-offline-storage">
     window.deliveryOffline = (() => {
       'use strict';
@@ -2177,7 +2182,7 @@
       const moduleNames={programs:'Program',initiatives:'Initiative',milestone_tracks:'Track',milestones:'Milestone',support_tickets:'Support Ticket',todo_items:'To Do',master_values:'Master Data',project_planners:'Project Planner',project_planner_milestones:'Project Planner',planner_type_groups:'Planner Types',planner_type_values:'Planner Types'};
       async function probe(){
         if(!navigator.onLine){setReachable(false);return false;}
-        probing??=boundedFetch(`${SUPABASE_URL}/rest/v1/user_master?select=id&limit=0`,{headers:{apikey:SUPABASE_KEY}},5000).then(()=>true,()=>false).then(ok=>{setReachable(ok);return ok;}).finally(()=>{probing=null;});
+        probing??=boundedFetch(`${SUPABASE_URL}/rest/v1/${deliveryBackend.tables.users}?select=id&limit=0`,{headers:{apikey:SUPABASE_KEY}},5000).then(()=>true,()=>false).then(ok=>{setReachable(ok);return ok;}).finally(()=>{probing=null;});
         return probing;
       }
       // Offline mode starts only when Supabase is genuinely unreachable; it ends when a sync finishes or nothing is saved.
@@ -2214,7 +2219,7 @@
       function open(){
         if(database)return database;
         database=new Promise((resolve,reject)=>{
-          const request=indexedDB.open('delivery-hub-offline',2);
+          const request=indexedDB.open(deliveryBackend.offlineDatabase,2);
           request.onupgradeneeded=()=>{
             for(const name of stores){
               const store=request.result.objectStoreNames.contains(name)?request.transaction.objectStore(name):request.result.createObjectStore(name,{keyPath:'key'});
@@ -2629,7 +2634,7 @@
           busy=true;syncFailed=false;let retry=false;const updatedTables=new Set();await status();
           try{
             const headers=await authHeaders();
-            const probe=await boundedFetch(`${SUPABASE_URL}/rest/v1/user_master?select=id&limit=0`,{headers},5000);
+            const probe=await boundedFetch(`${SUPABASE_URL}/rest/v1/${deliveryBackend.tables.users}?select=id&limit=0`,{headers},5000);
             if(!probe.ok)throw Object.assign(new Error(`Supabase connectivity/authentication check failed (${probe.status}).`),{code:[401,403].includes(probe.status)?'AUTH_REQUIRED':'CONNECTION_FAILED'});
             setReachable(true);
             const operations=(await list('outbox',owner)).filter(op=>op.offlineChange!==false&&!op.historyRecorded).sort((a,b)=>a.createdAt-b.createdAt);
@@ -3126,17 +3131,100 @@
   // SUPABASE CONFIGURATION
   // =======================================
 
-  const SUPABASE_URL =
+  const DEFAULT_SUPABASE_URL =
   'https://otlhaooswjapgtdzehdo.supabase.co';
 
-  const SUPABASE_KEY =
+  const DEFAULT_SUPABASE_KEY =
   'sb_publishable_MXRm80MJHADD-zmkWV7H5g_NhgihXHp';
 
+  function validateDeliveryConnection(value) {
+    const fields = ['version','projectName','supabaseUrl','supabasePublishableKey'];
+    if (!value || typeof value !== 'object' || Object.keys(value).length !== fields.length+Number(Object.hasOwn(value,'activationId')) ||
+        !fields.every(field => Object.hasOwn(value,field)) || value.version !== 1) {
+      throw new Error('Unsupported Delivery Hub connection configuration.');
+    }
+    const {projectName,supabaseUrl,supabasePublishableKey} = value;
+    const activationId=value.activationId;
+    if (Object.hasOwn(value,'activationId') &&
+        (typeof activationId!=='string'||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(activationId))) {
+      throw new Error('The deployment activation ID is invalid.');
+    }
+    if (typeof projectName !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N} _()-]{0,79}$/u.test(projectName.trim()) ||
+        /(?:sb_secret_|sb_publishable_)/i.test(projectName)) throw new Error('Enter a short instance label, not a credential.');
+    const project = typeof supabaseUrl === 'string' && /^https:\/\/([a-z0-9]{20})\.supabase\.co\/?$/.exec(supabaseUrl);
+    if (!project) throw new Error('Use the HTTPS project URL shown in the Supabase dashboard.');
+    const key = supabasePublishableKey;
+    if (typeof key !== 'string' || key.length > 2048) throw new Error('Enter a Supabase publishable or legacy anon key.');
+    if (!/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)) {
+      if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(key)) throw new Error('Only publishable or legacy anon keys are accepted.');
+      let claims;
+      try { claims=JSON.parse(atob(key.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))); }
+      catch (error) { throw new Error('The legacy anon key could not be read.',{cause:error}); }
+      if (claims?.role !== 'anon' || claims.ref !== project[1]) {
+        throw new Error('The legacy key must be an anon key issued for the specified project.');
+      }
+    }
+    return Object.freeze({version:1,projectName:projectName.trim(),supabaseUrl:`https://${project[1]}.supabase.co`,supabasePublishableKey:key,
+      ...(activationId ? {activationId} : {})});
+  }
+
+  const deliveryBackend = (() => {
+    let connection;
+    try {
+      if (window.DELIVERY_DEPLOYMENT_CONFIG === undefined) throw new Error('The deployment configuration asset is missing or could not be read.');
+      connection = validateDeliveryConnection(window.DELIVERY_DEPLOYMENT_CONFIG === null ? {
+        version:1,projectName:'Delivery Hub',supabaseUrl:DEFAULT_SUPABASE_URL,supabasePublishableKey:DEFAULT_SUPABASE_KEY
+      } : window.DELIVERY_DEPLOYMENT_CONFIG);
+      if (window.DELIVERY_DEPLOYMENT_CONFIG !== null && !connection.activationId) throw new Error('The deployment configuration needs a new activation ID exported by Setup.');
+    } catch (error) {
+      const notice=document.createElement('p');
+      notice.className='mx-auto max-w-lg rounded-lg bg-red-100 p-4 text-sm text-red-900';
+      notice.setAttribute('role','alert');
+      notice.textContent='Delivery Hub could not start: '+error.message+' Ask the deployment owner to restore the previous public configuration.';
+      document.getElementById('login-screen').prepend(notice);
+      throw error;
+    }
+    const projectRef = new URL(connection.supabaseUrl).hostname.split('.')[0];
+    const isDefault = connection.supabaseUrl === DEFAULT_SUPABASE_URL;
+    return Object.freeze({
+      connection,projectRef,schema:'public',timezone:'Asia/Kolkata',
+      tables:Object.freeze({users:'user_master'}),
+      rpcs:Object.freeze({accessContext:'delivery_rbac_context'}),
+      buckets:Object.freeze({ticketSources:'support-ticket-sources'}),
+      batches:Object.freeze({tableRead:1000}),
+      storagePrefix:isDefault?'':`${projectRef}:`,
+      offlineDatabase:isDefault?'delivery-hub-offline':`delivery-hub-offline-${projectRef}`
+    });
+  })();
+  let deliverySetupOpening=false;
+  async function requireDeliverySetupAdmin() {
+    if (!window.deliveryRbac?.system()) throw new Error('System Admin access is required for Setup.');
+    const context=await window.deliveryRbac.refresh();
+    if (context.role!=='Admin'||context.admin_scope!=='system'||!window.deliveryRbac.system()) {
+      throw new Error('System Admin access is required for Setup.');
+    }
+  }
+  async function openDeliverySetup() {
+    if (deliverySetupOpening || document.getElementById('delivery-setup')?.open) return;
+    deliverySetupOpening=true;
+    try {
+      await requireDeliverySetupAdmin();
+      const {openSetup}=await import('./delivery-setup.js');
+      if (!window.deliveryRbac.system()) throw new Error('System Admin access is required for Setup.');
+      openSetup({backend:deliveryBackend,validate:validateDeliveryConnection,authorize:requireDeliverySetupAdmin});
+    } catch (error) {
+      showToast(error.message,'error');
+    } finally {
+      deliverySetupOpening=false;
+    }
+  }
+  const {supabaseUrl:SUPABASE_URL,supabasePublishableKey:SUPABASE_KEY} = deliveryBackend.connection;
   const supabaseClient =
   window.supabase.createClient(
     SUPABASE_URL,
     SUPABASE_KEY,
-    { global: { fetch: (...args)=>{
+    { ...(deliveryBackend.connection.activationId ? {auth:{storageKey:`sb-${deliveryBackend.projectRef}-${deliveryBackend.connection.activationId}-auth-token`}} : {}),
+      global: { fetch: (...args)=>{
       const request=()=>window.deliveryOffline.fetch(...args);
       return window.deliveryActionFeedback?.trackRequest?window.deliveryActionFeedback.trackRequest(request):request();
     } } }
@@ -3409,7 +3497,7 @@
   }
 
   async function fetchSupabasePages(tableName, orderColumn, activeOnly, options) {
-    const pageSize = 1000;
+    const pageSize = deliveryBackend.batches.tableRead;
     const rows = [];
     let total = null;
 
@@ -5941,7 +6029,7 @@
       const renamed=fullName!==user.name;
       const { data,error } = renamed
         ? await supabaseClient.rpc('delivery_update_user_profile',{p_user_id:Number(userId),p_expected_name:user.name,p_profile:payload})
-        : await supabaseClient.from('user_master').update(payload).eq('id',Number(userId)).select('id,full_name').single();
+        : await supabaseClient.from(deliveryBackend.tables.users).update(payload).eq('id',Number(userId)).select('id,full_name').single();
 
       if (error) {
         if(renamed&&['PGRST202','42883'].includes(error.code))throw new Error('User rename setup is required. Apply supabase-migration-user-name-propagation.sql before renaming a user. No changes were saved.');
@@ -8949,8 +9037,8 @@
             }
           }
         }else if(scheduleRisk!==undefined&&level!=='program'){
-          const showWarning=scheduleRisk==='yellow'&&(level!=='milestone'||['wip','in-progress'].includes(state));
-          themeState=scheduleRisk==='red'||needsRed?'pending':showWarning?'wip':state==='done'?'done':state==='on-hold'?'on-hold':'in-queue';
+          const useWipPalette=level==='milestone'?['wip','in-progress'].includes(state):scheduleRisk==='yellow';
+          themeState=scheduleRisk==='red'||needsRed?'pending':useWipPalette?'wip':state==='done'?'done':state==='on-hold'?'on-hold':'in-queue';
         }
         const selected = themes[level]?.[themeState] || fallback;
         return { card:selected[0], header:selected[1], row:selected[0] };
@@ -19707,7 +19795,7 @@
   // ============================================================
   let todoEditingId=null;
   let todoActiveFilter='pending';
-  function todoStorageKey(){return `deliveryHubTodo:${String(currentUser?.email||currentUser?.id||'anonymous').trim().toLowerCase()}`;}
+  function todoStorageKey(){return `deliveryHubTodo:${deliveryBackend.storagePrefix}${String(currentUser?.email||currentUser?.id||'anonymous').trim().toLowerCase()}`;}
   function loadTodoItems(){try{const rows=JSON.parse(localStorage.getItem(todoStorageKey())||'[]');return Array.isArray(rows)?rows:[];}catch(error){return[];}}
   function saveTodoItems(rows){localStorage.setItem(todoStorageKey(),JSON.stringify(rows));updateTodoBadge();}
   function updateTodoBadge(){const badge=document.getElementById('todo-list-badge');if(badge)badge.textContent=loadTodoItems().filter(item=>!item.done).length;}
@@ -21784,16 +21872,22 @@
     function userKey(){return String(currentUser?.email||currentUser?.id||'anonymous').trim().toLowerCase();}
     function criticalIds(){try{return new Set(JSON.parse(localStorage.getItem(`deliveryHubCriticalMilestones:${userKey()}`)||'[]').map(Number));}catch(error){return new Set();}}
     function reviewedInitiatives(){try{return new Set(JSON.parse(localStorage.getItem(`deliveryHubDailyReviews:${userKey()}:${localToday()}`)||'[]'));}catch(error){return new Set();}}
-    function isReviewed(row){return reviewedInitiatives().has(`initiatives:${Number(row.i.id)}`);}
     function cleanMilestoneDisplay(row){return String(row.m.actions||row.m.title||'-');}
     function unique(rows,getter){return [...new Set(rows.map(getter).filter(value=>value!==''&&value!==null&&value!==undefined))].sort((a,b)=>deliveryGridCollator.compare(String(a),String(b)));}
     function optionList(values,current,label){return `<option value="">${label}</option>`+values.map(value=>`<option value="${escapeHtml(value)}" ${String(value)===String(current)?'selected':''}>${escapeHtml(value)}</option>`).join('');}
     function initiativeStatus(row){return evaluateProjectStatus(row.i.name,row.i.revisedStartDate||row.i.startDate,getEffectiveEndDate(row.i.targetEndDate,row.i.revisedEndDate),row.i.actualEndDate);}
     function recordMatches(row){const record=String(row.m.recordStatus||'active').toLowerCase();return trackerFilterSome('daily-record-filter',selected=>selected==='all'||(selected==='deleted'?record==='deleted':record!=='deleted'),trackerState.record);}
-    function rowMatches(row,includeBucket=true){
-      const programName=row.p?.name||'Unmapped',trackName=row.t?.name||'-',milestoneName=cleanMilestoneDisplay(row),projectState=initiativeStatus(row),critical=criticalIds().has(Number(row.m.id)),reviewed=isReviewed(row),query=trackerState.search.trim().toLowerCase();
+    function dailyMatchContext(){
+      return {critical:criticalIds(),reviewed:reviewedInitiatives(),query:trackerState.search.trim().toLowerCase(),statuses:new Map()};
+    }
+    function dailyInitiativeStatus(row,context){
+      if(!context.statuses.has(row.i))context.statuses.set(row.i,initiativeStatus(row));
+      return context.statuses.get(row.i);
+    }
+    function rowMatches(row,includeBucket,context){
       if(includeBucket&&row.bucket!==activeDailyTaskBucket)return false;
       if(!recordMatches(row))return false;
+      const programName=row.p?.name||'Unmapped',trackName=row.t?.name||'-',milestoneName=cleanMilestoneDisplay(row);
       if(!trackerFilterMatches('daily-program-filter',programName,trackerState.program))return false;
       if(!trackerFilterMatches('daily-initiative-filter',row.i.name,trackerState.initiative))return false;
       if(!trackerFilterMatches('daily-type-filter',row.i.type,trackerState.type))return false;
@@ -21801,6 +21895,7 @@
       if(!trackerFilterMatches('daily-milestone-filter',milestoneName,trackerState.milestone))return false;
       if(!trackerFilterMatches('daily-vertical-filter',row.i.vertical,trackerState.vertical))return false;
       if(!trackerFilterMatches('daily-impact-filter',impactSelections.values(row.i.impactCategory),trackerState.impact))return false;
+      const projectState=dailyInitiativeStatus(row,context);
       if(!trackerFilterMatches('daily-project-status-filter',projectState,trackerState.projectStatus))return false;
       if(!trackerFilterMatches('daily-status-filter',row.status,trackerState.milestoneStatus))return false;
       if(!trackerFilterMatches('daily-business-owner-filter',row.i.businessOwner,trackerState.businessOwner))return false;
@@ -21809,10 +21904,13 @@
       if(!trackerFilterMatches('daily-year-filter',String(row.end||'').slice(0,4),trackerState.year))return false;
       if(trackerState.dateFrom&&String(row.end||'')<trackerState.dateFrom)return false;
       if(trackerState.dateTo&&String(row.end||'')>trackerState.dateTo)return false;
+      const critical=context.critical.has(Number(row.m.id)),reviewed=context.reviewed.has(`initiatives:${Number(row.i.id)}`);
       if(!trackerFilterMatches('daily-critical-filter',critical?'critical':'noncritical',trackerState.critical))return false;
       if(!trackerFilterMatches('daily-review-filter',reviewed?'reviewed':'pending',trackerState.review))return false;
-      const searchValues=[programName,row.p?.sequenceNo,row.i.name,row.i.sequenceNo,row.i.type,trackName,row.t?.sequenceNo,milestoneName,row.m.title,row.m.id,row.m.sequenceNo,row.i.vertical,row.i.impactCategory,projectState,row.status,row.i.businessOwner,row.m.owner,row.m.dependency,getMilestoneUserDisplay(row.m.owner),getMilestoneUserDisplay(row.m.dependency),row.i.deliveryMethod,row.end,formatDate(row.end),row.m.startDate,formatDate(row.m.startDate),row.m.completionDate,row.m.days,`${row.late}d`,row.m.remarks,critical?'Critical':'Non-Critical',reviewed?'Reviewed Today':'Pending Review'];
-      if(query&&!searchValues.filter(value=>value!==null&&value!==undefined).join(' ').toLowerCase().includes(query))return false;
+      if(context.query){
+        const searchValues=[programName,row.p?.sequenceNo,row.i.name,row.i.sequenceNo,row.i.type,trackName,row.t?.sequenceNo,milestoneName,row.m.title,row.m.id,row.m.sequenceNo,row.i.vertical,row.i.impactCategory,projectState,row.status,row.i.businessOwner,row.m.owner,row.m.dependency,getMilestoneUserDisplay(row.m.owner),getMilestoneUserDisplay(row.m.dependency),row.i.deliveryMethod,row.end,formatDate(row.end),row.m.startDate,formatDate(row.m.startDate),row.m.completionDate,row.m.days,`${row.late}d`,row.m.remarks,critical?'Critical':'Non-Critical',reviewed?'Reviewed Today':'Pending Review'];
+        if(!searchValues.filter(value=>value!==null&&value!==undefined).join(' ').toLowerCase().includes(context.query))return false;
+      }
       if(typeof window.dailySharedOverviewFilterMatches==='function'&&!window.dailySharedOverviewFilterMatches(row))return false;
       return true;
     }
@@ -21836,11 +21934,11 @@
     window.resetProjectTrackerFilters=function(){document.querySelectorAll('#workspace-flat-page input[id^="daily-"],#workspace-flat-page select[id^="daily-"]').forEach(control=>{if(control.type!=='checkbox')control.value=control.id==='daily-record-filter'?'active':'';});Object.assign(trackerState,{search:'',program:'',initiative:'',type:'',track:'',milestone:'',vertical:'',impact:'',projectStatus:'',milestoneStatus:'',businessOwner:'',owner:'',delivery:'',year:'',dateFrom:'',dateTo:'',record:'active',critical:'',review:''});flatListCurrentPage=1;activeDailyTaskBucket='Pending Tasks';dailySelectedMilestones.clear();renderDailyTrackerPage();};
     function filterControl(id,label,values,key){return `<select id="${id}" onchange="setProjectTrackerFilter('${key}',this.value)" class="min-w-[150px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">${optionList(values,trackerState[key],label)}</select>`;}
     function dateControl(id,label,key){return `<label class="min-w-[155px] text-[10px] font-semibold uppercase text-slate-500">${label}<input id="${id}" type="date" value="${escapeHtml(trackerState[key])}" onchange="setProjectTrackerFilter('${key}',this.value)" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs normal-case"></label>`;}
-    function renderRow(row){
-      const milestone=row.m,checked=dailySelectedMilestones.has(Number(milestone.id))?'checked':'',critical=criticalIds().has(Number(milestone.id));
+    function renderRow(row,context){
+      const milestone=row.m,checked=dailySelectedMilestones.has(Number(milestone.id))?'checked':'',critical=context.critical.has(Number(milestone.id));
       return `<tr class="border-t hover:bg-amber-50 cursor-pointer" ondblclick="startDailyTrackerEdit(${milestone.id})">${dailyMultiSelectEnabled?`<td data-column-key="select" class="daily-select-column p-3"><input type="checkbox" class="daily-row-checkbox h-4 w-4 accent-indigo-600" data-id="${milestone.id}" ${checked} onclick="event.stopPropagation()" onchange="toggleDailyMilestoneSelection(${milestone.id},this.checked)"></td>`:''}<td data-column-key="dueDate" class="p-3">${formatDate(row.end)}</td><td data-column-key="milestone" class="p-3 min-w-[260px]"><button onclick="event.stopPropagation();navigateToOverviewMilestone(${row.i.id},${milestone.id},${milestone.trackId||'null'})" class="${critical?'text-red-700 font-bold':'text-indigo-700 font-semibold'} ${getMilestoneTotalOverallDeviation(milestone) >= 1 ? 'milestone-deviation-action' : ''} hover:underline text-left">${escapeHtml(cleanMilestoneDisplay(row))}</button></td><td data-column-key="status" class="p-3">${getStatusBadge(row.status)}</td><td data-column-key="overdue" class="p-3 text-rose-700 font-bold">${escapeHtml(row.countdown)}</td><td data-column-key="owner" class="p-3">${escapeHtml(milestone.owner||'-')}</td><td data-column-key="dependency" class="p-3">${escapeHtml(milestone.dependency||'-')}</td><td data-column-key="initiative" class="p-3">${escapeHtml(row.i.name)}</td><td data-column-key="track" class="p-3">${escapeHtml(row.t?.name||'-')}</td><td data-column-key="program" class="p-3">${escapeHtml(row.p?.name||'Unmapped')}</td><td data-column-key="actualEnd" class="p-3 text-slate-400">Double-click to update</td></tr>`;
     }
-    window.getAllFilteredDailyTrackerRows=function(){syncStateFromDom();return sourceRows().filter(row=>rowMatches(row,true));};
+    window.getAllFilteredDailyTrackerRows=function(){syncStateFromDom();const context=dailyMatchContext();return sourceRows().filter(row=>rowMatches(row,true,context));};
     window.renderDailyTrackerPage=function(){
       const container=document.getElementById('workspace-flat-page');if(!container||currentWorkspaceView!=='daily')return;syncStateFromDom();
       const resultsOnly=searchResultsRefresh&&Boolean(container.querySelector('#daily-tracker-controls[data-daily-controls]'));
@@ -21848,20 +21946,20 @@
       const searchFocused=document.activeElement?.id==='daily-search';
       const searchCaret=searchFocused?document.activeElement.selectionStart:null;
       document.getElementById('overview-control-bar')?.classList.add('hidden');document.getElementById('overview-selection-actions')?.remove();
-      const all=sourceRows(),countBase=all.filter(row=>rowMatches(row,false)),counts=Object.fromEntries(DAILY_TASK_BUCKETS.map(item=>[item.key,countBase.filter(row=>row.bucket===item.key).length]));
-      const bucketRows=all.filter(row=>row.bucket===activeDailyTaskBucket),filteredRows=bucketRows.filter(row=>rowMatches(row,true)).sort(dailyCompare),today=localToday();
+      const all=sourceRows(),context=dailyMatchContext(),filteredRows=[],counts=Object.fromEntries(DAILY_TASK_BUCKETS.map(item=>[item.key,0]));
+      for(const row of all){
+        if(!rowMatches(row,false,context))continue;
+        if(Object.hasOwn(counts,row.bucket))counts[row.bucket]++;
+        if(row.bucket===activeDailyTaskBucket)filteredRows.push(row);
+      }
+      filteredRows.sort(dailyCompare);
+      const today=localToday();
       flatListCurrentPage=Math.min(Math.max(1,flatListCurrentPage),Math.max(1,Math.ceil(filteredRows.length/DELIVERY_PAGE_SIZE)));
       const rows=filteredRows.slice((flatListCurrentPage-1)*DELIVERY_PAGE_SIZE,flatListCurrentPage*DELIVERY_PAGE_SIZE);
-      const programRows=dependentRows(all,'program'),initiativeRows=dependentRows(all,'initiative'),trackRows=dependentRows(all,'track'),milestoneRows=dependentRows(all,'milestone');
-      const years=unique(all,row=>String(row.end||'').slice(0,4));
       content.innerHTML=`
         <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">${DAILY_TASK_BUCKETS.map(item=>`<button type="button" onclick="selectDailyTaskBucket('${item.key.replaceAll("'","\\'")}')" class="text-left bg-white p-4 rounded-xl border shadow-sm min-w-0 hover:border-indigo-300 ${activeDailyTaskBucket===item.key?'daily-tracker-card-active':''}"><div class="text-[10px] uppercase text-slate-500 font-semibold whitespace-nowrap">${item.label}</div><div class="text-2xl font-bold ${item.color}">${counts[item.key]}</div></button>`).join('')}</div>
-        <div id="daily-multi-actions" class="bg-white px-4 py-3 rounded-xl border border-indigo-200 shadow-sm flex flex-wrap items-center gap-2"><button type="button" onclick="setDailyMultiSelect(!dailyMultiSelectEnabled)" class="inline-flex items-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg ${dailyMultiSelectEnabled?'bg-indigo-600 text-white':'bg-white text-slate-700 border'}"><i data-lucide="list-checks" class="w-4 h-4"></i>Multiple Select</button><span id="daily-multi-count" class="mr-auto text-xs font-semibold text-slate-500"></span>${dailyMultiSelectEnabled?`<button data-requires-selection onclick="dailyBulkEdit()" class="px-3 py-2 text-xs font-semibold rounded-lg bg-indigo-600 text-white disabled:opacity-40">Edit</button><button data-requires-selection onclick="dailyBulkDuplicate()" class="px-3 py-2 text-xs font-semibold rounded-lg bg-violet-600 text-white disabled:opacity-40">Duplicate</button><button data-requires-selection onclick="dailyBulkArchive()" class="px-3 py-2 text-xs font-semibold rounded-lg bg-rose-600 text-white disabled:opacity-40">Archive</button><button onclick="clearDailySelection()" class="px-3 py-2 text-xs font-semibold rounded-lg border">Clear</button>`:''}</div>
-        <div id="project-tracker-filter-banner" class="bg-white p-4 rounded-xl border shadow-sm space-y-3">
-          <div class="flex flex-wrap gap-2 items-center"><input id="daily-search" value="${escapeHtml(trackerState.search)}" oninput="setProjectTrackerFilter('search',this.value)" class="flex-1 min-w-[280px] rounded-lg border border-slate-300 px-3 py-2 text-xs" placeholder="Search program, initiative, track, milestone, owner, dependency..."><button type="button" onclick="resetProjectTrackerFilters()" class="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50"><i data-lucide="rotate-ccw" class="w-4 h-4"></i>Reset Filters</button><button type="button" onclick="refreshDailyTracker()" class="px-3 py-2 bg-indigo-600 text-white text-xs font-semibold rounded-lg">Refresh</button></div>
-          <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2">${filterControl('daily-program-filter','All Programs',unique(programRows,row=>row.p?.name||'Unmapped'),'program')}${filterControl('daily-initiative-filter','All Initiatives',unique(initiativeRows,row=>row.i.name),'initiative')}${filterControl('daily-type-filter','All Initiative Types',unique(all,row=>row.i.type),'type')}${filterControl('daily-track-filter','All Tracks',unique(trackRows,row=>row.t?.name||'-'),'track')}${filterControl('daily-milestone-filter','All Milestones',unique(milestoneRows,cleanMilestoneDisplay),'milestone')}${filterControl('daily-vertical-filter','All Verticals',unique(all,row=>row.i.vertical),'vertical')}${filterControl('daily-impact-filter','All Business Benefit Categories',unique(all,row=>row.i.impactCategory),'impact')}${filterControl('daily-project-status-filter','All Project Statuses',unique(all,initiativeStatus),'projectStatus')}${filterControl('daily-status-filter','All Milestone Statuses',unique(all,row=>row.status),'milestoneStatus')}${filterControl('daily-business-owner-filter','All Business Owners',unique(all,row=>row.i.businessOwner),'businessOwner')}${filterControl('daily-owner-filter','All Milestone Owners',unique(all,row=>row.m.owner),'owner')}${filterControl('daily-delivery-filter','All Delivery Methods',unique(all,row=>row.i.deliveryMethod),'delivery')}${filterControl('daily-year-filter','All Years',years,'year')}<select id="daily-record-filter" onchange="setProjectTrackerFilter('record',this.value)" class="min-w-[150px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"><option value="active" ${trackerState.record==='active'?'selected':''}>Active Records</option><option value="all" ${trackerState.record==='all'?'selected':''}>All Records</option><option value="deleted" ${trackerState.record==='deleted'?'selected':''}>Archived Records</option></select><select id="daily-critical-filter" onchange="setProjectTrackerFilter('critical',this.value)" class="min-w-[150px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"><option value="">All Criticality</option><option value="critical" ${trackerState.critical==='critical'?'selected':''}>Critical</option><option value="noncritical" ${trackerState.critical==='noncritical'?'selected':''}>Non-Critical</option></select><select id="daily-review-filter" onchange="setProjectTrackerFilter('review',this.value)" class="min-w-[150px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"><option value="">All Review Status</option><option value="reviewed" ${trackerState.review==='reviewed'?'selected':''}>Reviewed Today</option><option value="pending" ${trackerState.review==='pending'?'selected':''}>Pending Review</option></select>${dateControl('daily-date-from','Due From','dateFrom')}${dateControl('daily-date-to','Due To','dateTo')}</div>
-        </div>
-        <div class="bg-white rounded-xl border shadow-sm overflow-hidden"><div class="overflow-x-auto custom-scrollbar"><table class="min-w-full text-xs"><thead class="bg-slate-100"><tr>${dailyMultiSelectEnabled?dailySortHeader('', '', true):''}${dailySortHeader('Due Date','dueDate')}${dailySortHeader('Milestone','milestone')}${dailySortHeader('Status','status')}${dailySortHeader('Countdown','overdue')}${dailySortHeader('Milestone Owner','owner')}${dailySortHeader('Dependency','dependency')}${dailySortHeader('Initiative','initiative')}${dailySortHeader('Track','track')}${dailySortHeader('Program','program')}${dailySortHeader('Actual End Date','actualEnd')}</tr></thead><tbody>${rows.length?rows.map(renderRow).join(''):`<tr><td colspan="${dailyMultiSelectEnabled?11:10}" class="p-12 text-center text-slate-500 font-semibold">No records match the selected Project Tracker filters.</td></tr>`}</tbody></table></div><div class="px-4 py-3 border-t text-xs text-slate-500">Showing ${rows.length} ${activeDailyTaskBucket}. Reference date: ${formatDate(today)}.</div></div>`;
+        ${resultsOnly?'':renderTrackerControls(all,context)}
+        <div class="bg-white rounded-xl border shadow-sm overflow-hidden"><div class="overflow-x-auto custom-scrollbar"><table class="min-w-full text-xs"><thead class="bg-slate-100"><tr>${dailyMultiSelectEnabled?dailySortHeader('', '', true):''}${dailySortHeader('Due Date','dueDate')}${dailySortHeader('Milestone','milestone')}${dailySortHeader('Status','status')}${dailySortHeader('Countdown','overdue')}${dailySortHeader('Milestone Owner','owner')}${dailySortHeader('Dependency','dependency')}${dailySortHeader('Initiative','initiative')}${dailySortHeader('Track','track')}${dailySortHeader('Program','program')}${dailySortHeader('Actual End Date','actualEnd')}</tr></thead><tbody>${rows.length?rows.map(row=>renderRow(row,context)).join(''):`<tr><td colspan="${dailyMultiSelectEnabled?11:10}" class="p-12 text-center text-slate-500 font-semibold">No records match the selected Project Tracker filters.</td></tr>`}</tbody></table></div><div class="px-4 py-3 border-t text-xs text-slate-500">Showing ${rows.length} ${activeDailyTaskBucket}. Reference date: ${formatDate(today)}.</div></div>`;
       if(resultsOnly){
         container.querySelector(':scope > .grid')?.replaceWith(content.querySelector(':scope > .grid'));
         container.querySelector('table')?.closest('.bg-white.rounded-xl')?.replaceWith(content.querySelector('table').closest('.bg-white.rounded-xl'));
@@ -21870,15 +21968,22 @@
       if(searchFocused&&!resultsOnly){const search=document.getElementById('daily-search');search.focus({preventScroll:true});if(searchCaret!==null)search.setSelectionRange(searchCaret,searchCaret);}
       updateDailyMultiSelectBanner();updateDailyTrackerBadge();requestAnimationFrame(()=>{if(typeof decorateDailyTrackerMultiSelectControls==='function')decorateDailyTrackerMultiSelectControls();lucide.createIcons();});
     };
+    function renderTrackerControls(all,context){
+      const programRows=dependentRows(all,'program'),initiativeRows=dependentRows(all,'initiative'),trackRows=dependentRows(all,'track'),milestoneRows=dependentRows(all,'milestone');
+      const years=unique(all,row=>String(row.end||'').slice(0,4));
+      return `
+        <div id="daily-multi-actions" class="bg-white px-4 py-3 rounded-xl border border-indigo-200 shadow-sm flex flex-wrap items-center gap-2"><button type="button" onclick="setDailyMultiSelect(!dailyMultiSelectEnabled)" class="inline-flex items-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg ${dailyMultiSelectEnabled?'bg-indigo-600 text-white':'bg-white text-slate-700 border'}"><i data-lucide="list-checks" class="w-4 h-4"></i>Multiple Select</button><span id="daily-multi-count" class="mr-auto text-xs font-semibold text-slate-500"></span>${dailyMultiSelectEnabled?`<button data-requires-selection onclick="dailyBulkEdit()" class="px-3 py-2 text-xs font-semibold rounded-lg bg-indigo-600 text-white disabled:opacity-40">Edit</button><button data-requires-selection onclick="dailyBulkDuplicate()" class="px-3 py-2 text-xs font-semibold rounded-lg bg-violet-600 text-white disabled:opacity-40">Duplicate</button><button data-requires-selection onclick="dailyBulkArchive()" class="px-3 py-2 text-xs font-semibold rounded-lg bg-rose-600 text-white disabled:opacity-40">Archive</button><button onclick="clearDailySelection()" class="px-3 py-2 text-xs font-semibold rounded-lg border">Clear</button>`:''}</div>
+        <div id="project-tracker-filter-banner" class="bg-white p-4 rounded-xl border shadow-sm space-y-3">
+          <div class="flex flex-wrap gap-2 items-center"><input id="daily-search" value="${escapeHtml(trackerState.search)}" oninput="setProjectTrackerFilter('search',this.value)" class="flex-1 min-w-[280px] rounded-lg border border-slate-300 px-3 py-2 text-xs" placeholder="Search program, initiative, track, milestone, owner, dependency..."><button type="button" onclick="resetProjectTrackerFilters()" class="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50"><i data-lucide="rotate-ccw" class="w-4 h-4"></i>Reset Filters</button><button type="button" onclick="refreshDailyTracker()" class="px-3 py-2 bg-indigo-600 text-white text-xs font-semibold rounded-lg">Refresh</button></div>
+          <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2">${filterControl('daily-program-filter','All Programs',unique(programRows,row=>row.p?.name||'Unmapped'),'program')}${filterControl('daily-initiative-filter','All Initiatives',unique(initiativeRows,row=>row.i.name),'initiative')}${filterControl('daily-type-filter','All Initiative Types',unique(all,row=>row.i.type),'type')}${filterControl('daily-track-filter','All Tracks',unique(trackRows,row=>row.t?.name||'-'),'track')}${filterControl('daily-milestone-filter','All Milestones',unique(milestoneRows,cleanMilestoneDisplay),'milestone')}${filterControl('daily-vertical-filter','All Verticals',unique(all,row=>row.i.vertical),'vertical')}${filterControl('daily-impact-filter','All Business Benefit Categories',unique(all,row=>row.i.impactCategory),'impact')}${filterControl('daily-project-status-filter','All Project Statuses',unique(all,row=>dailyInitiativeStatus(row,context)),'projectStatus')}${filterControl('daily-status-filter','All Milestone Statuses',unique(all,row=>row.status),'milestoneStatus')}${filterControl('daily-business-owner-filter','All Business Owners',unique(all,row=>row.i.businessOwner),'businessOwner')}${filterControl('daily-owner-filter','All Milestone Owners',unique(all,row=>row.m.owner),'owner')}${filterControl('daily-delivery-filter','All Delivery Methods',unique(all,row=>row.i.deliveryMethod),'delivery')}${filterControl('daily-year-filter','All Years',years,'year')}<select id="daily-record-filter" onchange="setProjectTrackerFilter('record',this.value)" class="min-w-[150px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"><option value="active" ${trackerState.record==='active'?'selected':''}>Active Records</option><option value="all" ${trackerState.record==='all'?'selected':''}>All Records</option><option value="deleted" ${trackerState.record==='deleted'?'selected':''}>Archived Records</option></select><select id="daily-critical-filter" onchange="setProjectTrackerFilter('critical',this.value)" class="min-w-[150px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"><option value="">All Criticality</option><option value="critical" ${trackerState.critical==='critical'?'selected':''}>Critical</option><option value="noncritical" ${trackerState.critical==='noncritical'?'selected':''}>Non-Critical</option></select><select id="daily-review-filter" onchange="setProjectTrackerFilter('review',this.value)" class="min-w-[150px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"><option value="">All Review Status</option><option value="reviewed" ${trackerState.review==='reviewed'?'selected':''}>Reviewed Today</option><option value="pending" ${trackerState.review==='pending'?'selected':''}>Pending Review</option></select>${dateControl('daily-date-from','Due From','dateFrom')}${dateControl('daily-date-to','Due To','dateTo')}</div>
+        </div>`;
+    }
     const priorHeader=window.updateWorkspaceHeaderActions;
     window.updateWorkspaceHeaderActions=function(){const result=priorHeader.apply(this,arguments),daily=currentWorkspaceView==='daily',importButton=document.getElementById('btn-page-import'),exportButton=document.getElementById('btn-page-export');if(daily){if(importButton){importButton.style.display=canCreateInitiative()?'':'none';importButton.title='Import Project Tracker';}if(exportButton){exportButton.style.display='';exportButton.title='Export Project Tracker';}}return result;};
     const priorImport=window.openPageImportModal;
     window.openPageImportModal=function(){if(currentWorkspaceView!=='daily')return priorImport.apply(this,arguments);if(!canCreateInitiative())return showToast('You do not have permission to import data.','error');const previous=currentWorkspaceView;currentWorkspaceView='milestones';try{return priorImport.apply(this,arguments);}finally{currentWorkspaceView=previous;currentImportView='milestones';}};
     const priorExport=window.exportCurrentWorkspacePage;
     window.exportCurrentWorkspacePage=function(){if(currentWorkspaceView!=='daily')return priorExport.apply(this,arguments);return exportToWorkbook();};
-    const priorShow=window.showWorkspaceView;
-    window.showWorkspaceView=function(view){const result=priorShow.apply(this,arguments);if(currentWorkspaceView==='daily'){requestAnimationFrame(()=>{window.updateWorkspaceHeaderActions();window.renderDailyTrackerPage();});}return result;};
-
     // Remove generated milestone sequence labels from the Milestones flat page while preserving IDs and ordering.
     const priorFlatConfig=window.flatConfig;
     window.flatConfig=function(){const config=priorFlatConfig.apply(this,arguments);if(currentWorkspaceView==='milestones'){
@@ -23205,7 +23310,7 @@
   (function(){
     'use strict';
     const labels=['Created By','Created Time','Modified By','Modified Time','Archived By','Archived Time'];
-    const auditTimeZone='Asia/Kolkata';
+    const auditTimeZone=deliveryBackend.timezone;
     const safe=v=>(v===null||v===undefined||v==='')?'-':String(v);
     function parseAuditDateTime(value){
       if(!value)return null;
@@ -30149,7 +30254,7 @@
       setStyle(primary?.querySelector('.unified-filter-spacer'),'display','none');
       [['display','flex'],['flex','0 0 auto'],['width','auto'],['min-width','0'],['max-width','none'],['gap','8px'],['order',String(controls.length+1)]].forEach(([k,v])=>setStyle(actions,k,v));
       [['display',expanded?'grid':'none'],['grid-column','1 / -1'],['grid-template-columns',`repeat(${columns},minmax(0,1fr))`],['align-items','start'],['gap','8px'],['width','100%'],['min-width','0']].forEach(([k,v])=>setStyle(secondary,k,v));
-      if(secondary){secondary.hidden=!expanded;secondary.toggleAttribute('inert',!expanded);secondary.setAttribute('aria-hidden',String(!expanded));}
+      if(secondary){secondary.toggleAttribute('hidden',!expanded);secondary.toggleAttribute('inert',!expanded);secondary.setAttribute('aria-hidden',String(!expanded));}
       const ordered=[...(secondary?.querySelectorAll('select,.delivery-date-range-control,[data-overview-filter-group]')||[])].sort((a,b)=>Number(a.dataset.overviewGridOrder||0)-Number(b.dataset.overviewGridOrder||0));
       ordered.forEach((item,index)=>{setStyle(item,'order',String(index));if(!item.classList.contains('overview-filter-group-heading'))[['width','100%'],['min-width','0'],['max-width','none']].forEach(([k,v])=>setStyle(item,k,v));});
       [reset,toggle].forEach(button=>[['display','inline-flex'],['flex','0 0 38px'],['width','38px'],['min-width','38px'],['max-width','38px'],['height','38px'],['padding','0'],['font-size','0'],['justify-content','center']].forEach(([k,v])=>setStyle(button,k,v)));
@@ -30185,7 +30290,16 @@
       const reset=clone.querySelector('.unified-filter-primary .unified-filter-reset'),toggle=clone.querySelector('.unified-filter-primary .unified-filter-toggle');
       if(reset){reset.dataset.dailyAction='reset';reset.removeAttribute('onclick');}if(toggle){toggle.dataset.dailyAction='filter';toggle.setAttribute('aria-controls','daily-filter-pane');toggle.removeAttribute('onclick');}
       target.replaceWith(clone);applyLayout(clone);layoutObserver?.disconnect();
-      layoutObserver=new MutationObserver(()=>requestAnimationFrame(()=>applyLayout(clone)));
+      let layoutFrame=0;
+      const observer=new MutationObserver(()=>{
+        if(layoutFrame)return;
+        layoutFrame=requestAnimationFrame(()=>{
+          layoutFrame=0;
+          try{applyLayout(clone);}
+          finally{observer.takeRecords();}
+        });
+      });
+      layoutObserver=observer;
       layoutObserver.observe(clone,{attributes:true,subtree:true,attributeFilter:['class','hidden','style']});lucide.createIcons();
     }
     function schedule(){if(frame)cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>requestAnimationFrame(install));}
@@ -31440,7 +31554,7 @@
     let input,menu,highlightFrame=0;
     const createIcons=lucide.createIcons;
     lucide.createIcons=function(options={}){
-      if(currentWorkspaceView!=='overview'||options.icons||options.attrs||options.nameAttr||options.inTemplates)return createIcons.apply(this,arguments);
+      if(!['overview','daily'].includes(currentWorkspaceView)||options.icons||options.attrs||options.nameAttr||options.inTemplates)return createIcons.apply(this,arguments);
       const root=options.root||document;
       return createIcons.call(this,{...options,root:{querySelectorAll(selector){
         const nodes=root.querySelectorAll(selector);
@@ -31500,25 +31614,37 @@
       }
       const term=overviewSearch.term(),walker=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT,{acceptNode(node){
         if(node.nodeType===1)return node.matches('mark,script,style,svg,input,textarea,select,.hidden,[hidden],.audit-action-menu')?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_SKIP;
-        return node.nodeValue.toLowerCase().includes(term)?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_SKIP;
-      }}),nodes=[];
-      while(walker.nextNode()){
-        const node=walker.currentNode,parent=node.parentElement;
-        const record=parent.closest('tr[data-inline-milestone-id],[data-overview-search-level]');if(!record)continue;
-        const level=record.dataset.inlineMilestoneId?'Milestone':record.dataset.overviewSearchLevel,id=record.dataset.inlineMilestoneId||record.dataset.overviewSearchId,projectId=record.dataset.inlineMilestoneProjectId||record.dataset.overviewSearchProject;
-        if(overviewSearch.own(level,id,projectId))nodes.push(node);
-      }
+        return NodeFilter.FILTER_ACCEPT;
+      }});
       const highlights=nativeHighlight?new Highlight():null;
-      for(const node of nodes){
-        const value=node.nodeValue,lower=value.toLowerCase(),fragment=document.createDocumentFragment();let from=0,index;
+      const markNode=node=>{
+        const value=node.nodeValue,lower=value.toLowerCase(),fragment=highlights?null:document.createDocumentFragment();let from=0,index;
         while((index=lower.indexOf(term,from))!==-1){
           if(highlights){const range=document.createRange();range.setStart(node,index);range.setEnd(node,index+term.length);highlights.add(range);}
           else{fragment.append(document.createTextNode(value.slice(from,index)));const mark=document.createElement('mark');mark.dataset.overviewSearchHit='';mark.textContent=value.slice(index,index+term.length);fragment.append(mark);}
           from=index+term.length;
         }
         if(!highlights){fragment.append(document.createTextNode(value.slice(from)));node.replaceWith(fragment);}
+      };
+      const fallbackNodes=[];
+      function scan(){
+        if(currentWorkspaceView!=='overview'||!root.isConnected||overviewSearch.term()!==term)return;
+        const deadline=performance.now()+8;
+        let node;
+        while((node=walker.nextNode())){
+          const record=node.nodeValue.toLowerCase().includes(term)&&node.parentElement?.closest('tr[data-inline-milestone-id],[data-overview-search-level]');
+          if(record){
+            const level=record.dataset.inlineMilestoneId?'Milestone':record.dataset.overviewSearchLevel,id=record.dataset.inlineMilestoneId||record.dataset.overviewSearchId,projectId=record.dataset.inlineMilestoneProjectId||record.dataset.overviewSearchProject;
+            if(overviewSearch.own(level,id,projectId)){
+              if(highlights)markNode(node);else fallbackNodes.push(node);
+            }
+          }
+          if(highlights&&performance.now()>=deadline){highlightFrame=requestAnimationFrame(scan);return;}
+        }
+        if(highlights)CSS.highlights.set('delivery-overview-search',highlights);
+        else fallbackNodes.forEach(markNode);
       }
-      if(highlights)CSS.highlights.set('delivery-overview-search',highlights);
+      scan();
     }
     const render=window.renderProjects;
     window.renderProjects=function(){
@@ -32763,6 +32889,7 @@ COMMIT;
     }
     function reset(){
       state.request++;state.context=null;state.snapshot=null;state.user='';state.loading=null;state.departmentLoading=null;state.records.clear();state.departments=[];
+      document.getElementById('workspace-nav-setup').hidden=true;
       document.querySelectorAll('.rbac-dialog').forEach(dialog=>dialog.close());
     }
     async function refresh(){
@@ -32772,7 +32899,7 @@ COMMIT;
       if(state.loading)return state.loading;
       const request=state.request;
       state.loading=(async()=>{
-        const context=await rpc('delivery_rbac_context');
+        const context=await rpc(deliveryBackend.rpcs.accessContext);
         if(request!==state.request||String(currentUser?.id)!==user)throw new Error('Account changed while loading access rights.');
         if(!context||String(context.user_id)!==user)throw new Error('Authenticated User Master access could not be verified.');
         if(state.context&&JSON.stringify(state.context)!==JSON.stringify(context)){
@@ -32792,7 +32919,7 @@ COMMIT;
               acceptSnapshot(cached.snapshot);state.context=cached.context;navigation();
             }
           }catch(storageError){offline.report(storageError);}
-        }else if(!disconnected(error)){state.context=null;state.snapshot=null;state.records.clear();await forgetOfflineAccess();}
+        }else if(!disconnected(error)){state.context=null;state.snapshot=null;state.records.clear();navigation();await forgetOfflineAccess();}
         throw error;
       }
       finally{if(request===state.request)state.loading=null;}
@@ -32802,6 +32929,9 @@ COMMIT;
       for(const [id,allowed] of [['workspace-nav-support',support],['workspace-nav-report_builder',reporting],['workspace-nav-custom_reports',reporting],['workspace-nav-system_reports',reporting],['btn-new-program',canCreate('program')],['btn-new-project',canCreate('initiative')]]){
         const element=document.getElementById(id);if(element){element.hidden=!allowed;element.style.display=allowed?'':'none';}
       }
+      const setupButton=document.getElementById('workspace-nav-setup');
+      setupButton.hidden=!system();
+      if(!system())document.getElementById('delivery-setup')?.close();
     }
     const previousFetch=fetchAllSupabaseRows;
     fetchAllSupabaseRows=async function(table,order='id',active=false,options={}){
@@ -33288,6 +33418,7 @@ COMMIT;
   </script>
   <style id="delivery-workspace-background">
     body #main-content,html[data-theme="dark"] body #main-content{background:transparent!important}
+    html[data-wallpaper="default"] #main-content{isolation:isolate}
     #main-content::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background-color:#dbe7f0;background-image:var(--delivery-wallpaper,url("delivery-workspace-background-gradient.jpg"));background-position:center;background-size:cover;background-repeat:no-repeat;transform:translateZ(0)}
     html[data-theme="dark"] #main-content::before{background-color:#1b222c;background-image:linear-gradient(rgba(16,21,29,.52),rgba(16,21,29,.52)),var(--delivery-wallpaper,url("delivery-workspace-background-gradient.jpg"))}
     @media print{#main-content::before{display:none}}
