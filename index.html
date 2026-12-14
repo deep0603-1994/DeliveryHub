@@ -4981,8 +4981,8 @@
     return [validDate(startDate), validDate(endDate)].filter(Boolean).sort().pop() || '';
   }
 
-  function isPendingMilestone(milestone) {
-    return normalizeMilestoneStatus(milestone?.persistedStatus ?? milestone?.rawStatus ?? milestone?.status) === 'Pending';
+  function canEditInlineParallelStart(milestone) {
+    return ['Pending','In-Queue'].includes(normalizeMilestoneStatus(milestone?.persistedStatus ?? milestone?.rawStatus ?? milestone?.status));
   }
 
   function getWorkingDayOffset(referenceDate, targetDate) {
@@ -5037,9 +5037,9 @@
     const milestone=project?.milestones?.find(item=>Number(item.id)===Number(milestoneId));
     const configuredMilestone=milestone||{};
     const parallel=configuredMilestone.scheduleMode==='parallel';
-    const editablePendingParallelStart=parallel&&isPendingMilestone(configuredMilestone);
-    const startDate=project&&parallel&&!editablePendingParallelStart?getMilestoneScheduleStartDate(project,configuredMilestone,startField?.value||''):startField?.value||'';
-    if(startField){startField.readOnly=parallel&&!editablePendingParallelStart;if(!parallel||!editablePendingParallelStart)startField.value=startDate;}
+    const derivedStart=parallel&&!canEditInlineParallelStart(configuredMilestone);
+    const startDate=project&&derivedStart?getMilestoneScheduleStartDate(project,configuredMilestone,startField?.value||''):startField?.value||'';
+    if(startField){startField.readOnly=derivedStart;if(derivedStart)startField.value=startDate;}
     const endDateField = document.getElementById(`inline-end-date-${milestoneId}`);
     const deadlineField = document.getElementById(`inline-deadline-${milestoneId}`);
     if (recalculateDates) {
@@ -10886,9 +10886,9 @@
     const referenceDateType=milestone.referenceDateType||'start_date';
     let referenceOffsetDays=Number(milestone.referenceOffsetDays)||0;
     if(scheduleMode==='parallel'&&(!referenceMilestoneId||!['start_date','end_date','deadline','completion_date'].includes(referenceDateType)||!Number.isInteger(referenceOffsetDays)||!(project.milestones||[]).some(item=>Number(item.id)===referenceMilestoneId&&!['deleted','archived'].includes(String(item.recordStatus||'').toLowerCase()))||milestoneReferenceCycle(project,milestoneId,referenceMilestoneId))){showToast('The milestone reference is invalid. Correct its Reference Milestone, Reference Date, or whole-day offset in Project Planner.','error');return false;}
-    const editablePendingParallelStart=scheduleMode==='parallel'&&isPendingMilestone(milestone);
+    const editableParallelStart=scheduleMode==='parallel'&&canEditInlineParallelStart(milestone);
     const enteredStartDate=val('inline-start-date');
-    if(editablePendingParallelStart){
+    if(editableParallelStart){
       const reference=project.milestones.find(item=>Number(item.id)===referenceMilestoneId);
       const referenceField=({start_date:'startDate',end_date:'endDate',deadline:'deadline',completion_date:'completionDate'})[referenceDateType];
       referenceOffsetDays=getWorkingDayOffset(reference?.[referenceField],enteredStartDate);
@@ -10902,13 +10902,12 @@
     if(!actions){showToast('Actions and Milestoner Owner are required.','error');el('inline-actions')?.focus();return false;}
     if(!owner){showToast('Actions and Milestoner Owner are required.','error');el('inline-owner')?.focus();return false;}
     if(remarks.length>MAX_MILESTONE_REMARKS_LENGTH){showToast(`Remarks cannot exceed ${MAX_MILESTONE_REMARKS_LENGTH.toLocaleString()} characters.`,'error');el('inline-remarks')?.focus();return false;}
-    if(startDate&&completionDate&&completionDate<startDate){showToast('Completion Date cannot be before Start Date.','error');el('inline-completion-date')?.focus();return false;}
     const duplicate=(project.milestones||[]).some(item=>Number(item.id)!==Number(milestoneId||0)&&item.recordStatus!=='deleted'&&Number(item.trackId||0)===Number(milestone.trackId||0)&&String(item.actions||item.title||'').trim().toLowerCase()===actions.toLowerCase());
     if(duplicate){showToast('An active Milestone with the same action already exists in this Initiative and Track.','error');el('inline-actions')?.focus();return false;}
     const schedule=calculateMilestoneSchedule(scheduledMilestone,{days,startDate});
     const status=getEffectiveMilestoneStatus({...milestone,days,startDate,endDate,deadline,completionDate});
     const milestoneRecord={actions,owner,dependency:dependency||null,days:normalizeMilestoneDays(days),start_date:startDate||null,end_date:endDate||null,deadline:deadline||null,completion_date:completionDate||null,status,deviation_days:calculateDeviation(getEffectiveMilestoneDeadline({...milestone,endDate,deadline}),startDate,completionDate)||null,record_status:milestone.recordStatus||'active'};
-    if(editablePendingParallelStart)milestoneRecord.reference_offset_days=referenceOffsetDays;
+    if(editableParallelStart)milestoneRecord.reference_offset_days=referenceOffsetDays;
     const plannerTypeControl=el('inline-planner-type');if(plannerTypeControl)milestoneRecord.planner_type_id=plannerTypeControl.value||null;
     if(schedule.hasHistory)Object.assign(milestoneRecord,{start_date:schedule.startDate||null,days:normalizeMilestoneDays(schedule.days),deviation_days:completionDate?milestoneRecord.deviation_days:schedule.deviationDays,remarks:schedule.remarks});
     Object.assign(milestoneRecord,milestoneRemarksRecord(remarks,milestoneRecord.remarks??milestone.remarks));
@@ -11270,7 +11269,7 @@
         <td class="py-2 px-3"><select id="inline-dependency-${id}" class="milestone-cell-control w-full px-2 py-1 border rounded bg-white">${getMilestoneUserOptions(milestone.dependency || '')}</select></td>
         <td data-inline-milestone-status class="py-2 px-3 text-center">${getStatusBadge(status || '-')}</td>
         <td class="py-2 px-3"><input id="inline-days-${id}" value="${escapeHtml(days)}" placeholder="5 / TBD / -" oninput="updateInlineMilestoneRuntimeDates(${id}, true)" onchange="updateInlineMilestoneRuntimeDates(${id}, true)" class="milestone-cell-control w-full px-2 py-1 border rounded"></td>
-        <td class="milestone-date-column py-2 px-3"><input id="inline-start-date-${id}" type="date" value="${escapeHtml(milestoneDateInputValue(milestone.startDate))}" ${milestone.scheduleMode==='parallel'&&!isPendingMilestone(milestone)?'readonly':''} oninput="updateInlineMilestoneRuntimeDates(${id}, true)" onchange="updateInlineMilestoneRuntimeDates(${id}, true)" class="milestone-cell-control milestone-date-control w-full px-2 py-1 border rounded">${milestoneScheduleImpactControl(`inline-impact-below-${id}`)}</td>
+        <td class="milestone-date-column py-2 px-3"><input id="inline-start-date-${id}" type="date" value="${escapeHtml(milestoneDateInputValue(milestone.startDate))}" ${milestone.scheduleMode==='parallel'&&!canEditInlineParallelStart(milestone)?'readonly':''} oninput="updateInlineMilestoneRuntimeDates(${id}, true)" onchange="updateInlineMilestoneRuntimeDates(${id}, true)" class="milestone-cell-control milestone-date-control w-full px-2 py-1 border rounded">${milestoneScheduleImpactControl(`inline-impact-below-${id}`)}</td>
         <td class="milestone-date-column py-2 px-3"><input id="inline-end-date-${id}" type="date" value="${escapeHtml(endDate)}" ${milestone.scheduleMode==='parallel'?'readonly':''} oninput="updateInlineMilestoneRuntimeDates(${id}, false)" class="milestone-cell-control milestone-date-control w-full px-2 py-1 border rounded"></td>
         <td class="milestone-date-column py-2 px-3"><input id="inline-deadline-${id}" type="date" value="${escapeHtml(deadline)}" readonly aria-readonly="true" class="milestone-cell-control milestone-date-control w-full px-2 py-1 border rounded bg-slate-100"></td>
         <td class="milestone-date-column py-2 px-3"><input id="inline-completion-date-${id}" type="date" value="${escapeHtml(milestoneDateInputValue(milestone.completionDate))}" class="milestone-cell-control milestone-date-control w-full px-2 py-1 border rounded"></td>
@@ -14748,7 +14747,6 @@
     return;
   }
 
-    if (startDate && completionDate && completionDate < startDate) { showToast('Completion Date cannot be before Start Date.', 'error'); return; }
     const duplicateMilestone = (initiative.milestones || []).some(item => Number(item.id) !== Number(milestoneId || 0) && item.recordStatus !== 'deleted' && Number(item.trackId || 0) === Number(initiative.deliveryMethod === 'Agile' ? selectedTrackId : 0) && String(item.actions || item.title || '').trim().toLowerCase() === actions.toLowerCase());
     if (duplicateMilestone) { showToast('An active Milestone with the same action already exists in this Initiative and Track.', 'error'); return; }
     const sourceMilestone=(initiative.milestones||[]).find(item=>Number(item.id)===Number(milestoneId))||{};
@@ -18286,7 +18284,6 @@
           const recalculate=field==='days'||field==='start_date';
           const schedule=calculateMilestoneSchedule(milestone,field==='days'?{days:value}:field==='start_date'?{startDate:value}:{});
           const days=schedule.days,start=field==='start_date'?(value||''):schedule.startDate,completion=field==='completion_date'?(value||''):milestone.completionDate||'',end=field==='end_date'?(value||''):recalculate?schedule.endDate:milestone.endDate||'',deadline=field==='deadline'?(value||''):recalculate?schedule.deadline:milestone.deadline||'',status=completion?'Done':(hasMilestoneDeviationHistory(milestone)||milestone.status==='Deviated'?'Deviated':evaluateMilestoneStatus(milestone.actions||milestone.title,days,start,end,deadline,''));
-          if(field==='start_date'&&completion&&value&&completion<value)throw new Error('Completion Date cannot be before Start Date.');
           const payload={[field]:field==='days'?normalizeMilestoneDays(value):(value||null),status,deviation_days:calculateDeviation(getEffectiveMilestoneDeadline({...milestone,endDate:end,deadline}),start,completion)||null};
           if(recalculate)Object.assign(payload,{start_date:start||null,days:normalizeMilestoneDays(days),end_date:end||null,deadline:deadline||null});
           if(field==='completion_date')payload.completion_date=value||null;
@@ -18309,7 +18306,6 @@
           const completionDate=String(end||'').slice(0,10);
           if(!/^\d{4}-\d{2}-\d{2}$/.test(completionDate))throw new Error('Every selected Milestone needs a valid End Date before it can be marked Done.');
           if(completionDate>localToday())throw new Error('A future End Date cannot be used as a Completion Date.');
-          if(milestone.startDate&&completionDate<milestone.startDate)throw new Error('Completion Date cannot be before Start Date.');
           const initiativeId=Number(project.id);
           if(!groups.has(initiativeId))groups.set(initiativeId,{initiativeId,expected:[],changes:[]});
           const group=groups.get(initiativeId);
@@ -20103,7 +20099,6 @@
             if(deadlineValue&&deadlineValue!==calculatedEnd)throw new Error('Deadline must match the calculated End Date.');
             const completionRaw=String(row['Completion Date']||'').trim(),completionDate=normalizeExcelDate(row['Completion Date']);
             if(completionRaw&&!completionDate)throw new Error('Completion Date is invalid.');
-            if(startDate&&completionDate&&completionDate<startDate)throw new Error('Completion Date cannot be before Start Date.');
             const status=normalizeMilestoneStatus(row.Status),allowedStatus=[...allowedStatuses].some(value=>normalizeMilestoneStatus(value)===status);
             if(!status||!allowedStatus)throw new Error('Status is not a supported Milestone status.');
             const scheduleValue=String(row.Schedule||'sequential').trim().toLowerCase(),scheduleMode=scheduleValue==='parallel'?'parallel':scheduleValue==='sequential'?'sequential':'';
@@ -24202,7 +24197,6 @@
           appendPartialDerived(entry,'completion_date',normalizeImportedValue('completion_date',completion),'Completion Date');proposed.completion_date=completion;
         }
         if(proposed.completion_date&&proposed.completion_date>localToday())throw new Error('Completion Date cannot be in the future.');
-        if(proposed.start_date&&proposed.completion_date&&proposed.completion_date<proposed.start_date)throw new Error('Completion Date cannot be before Start Date.');
         if(proposed.start_date&&proposed.end_date&&proposed.end_date<proposed.start_date)throw new Error('End Date cannot be before Start Date.');
         const scheduling=Object.keys(entry.patch).some(field=>dateFields.includes(field));
         if(scheduling||Object.hasOwn(entry.patch,'status')){
@@ -26049,7 +26043,6 @@
       if(scheduleChanged||['deviate','edit-deviation','delete-deviation'].includes(action))calculateSchedule(m,patch);
       const startDate=Object.hasOwn(patch,'startDate')?patch.startDate:m.startDate;
       const completionDate=Object.hasOwn(patch,'completionDate')?patch.completionDate:m.completionDate;
-      if(startDate&&completionDate&&completionDate<startDate)throw new Error('Completion Date cannot be before Start Date.');
       if(completionDate&&['completionDate','startDate','endDate','deadline','days','remarks'].some(field=>Object.hasOwn(patch,field)))patch.deviationDays=calculateDeviation(getEffectiveMilestoneDeadline({...m,...patch}),startDate,completionDate)||null;
       else if(Object.hasOwn(patch,'completionDate')&&!completionDate)patch.deviationDays=hasMilestoneDeviationHistory({...m,...patch})?getMilestoneTotalOverallDeviation({...m,...patch}):null;
       if(patch.completionDate)patch.status='Done';else if(canonicalStatus(patch.status||m.status)==='On-Hold')patch.status='On-Hold';
