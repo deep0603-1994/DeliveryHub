@@ -28103,7 +28103,8 @@
         const exportMode=document.createElement('label');exportMode.innerHTML='Excel View<select id="report-export-view"><option value="current">Export Current View</option><option value="detail">Export Fully Expanded Detail</option><option value="summary">Export Summary Only</option></select>';section.querySelector('#report-export-format').closest('label').after(exportMode);
       }
       ensureCatalog();
-      if(!state.channel){state.channel=supabaseClient.channel('delivery-shared-reports').on('postgres_changes',{event:'*',schema:'public',table:'report_definitions'},()=>{if(root())loadSaved().catch(error=>message(error.message,true));}).on('postgres_changes',{event:'*',schema:'public',table:'project_planner_templates'},refreshMetadata).on('postgres_changes',{event:'*',schema:'public',table:'project_planner_milestones'},refreshMetadata).subscribe();}
+      await startReportRealtime();
+      if(!currentUser)return;
       renderZones();renderFilters();
       try{if(state.config.primarySource==='template'&&state.view==='report_builder')await metadata();document.getElementById('report-template').innerHTML='<option value="">Select template</option>'+state.templates.map(template=>`<option value="${html(template.id)}">${html(template.template_name)}${template.is_active===false?' (Archived)':''}</option>`).join('');document.getElementById('report-template').value=state.config.templateId;renderFilters();await loadSaved();}catch(error){message(error.message,true);}
     }
@@ -28128,7 +28129,46 @@
     }
     function refreshMetadata(){
       invalidate();clearTimeout(state.refreshTimer);
-      state.refreshTimer=setTimeout(async()=>{if(!root()||!currentUser)return;try{if(state.config.primarySource==='template')await metadata();else await loadTemplateCatalog();const select=document.getElementById('report-template');select.innerHTML='<option value="">Select template</option>'+state.templates.map(template=>`<option value="${html(template.id)}">${html(template.template_name)}${template.is_active===false?' (Archived)':''}</option>`).join('');select.value=state.config.templateId;renderRelationships();renderAvailableFields();renderFilters();if(state.data)preview();}catch(error){message(error.message,true);}},150);
+      state.refreshTimer=setTimeout(async()=>{if(!root()||!reportRealtimeActive())return;try{if(state.config.primarySource==='template')await metadata();else await loadTemplateCatalog();if(!root()||!reportRealtimeActive())return;const select=document.getElementById('report-template');select.innerHTML='<option value="">Select template</option>'+state.templates.map(template=>`<option value="${html(template.id)}">${html(template.template_name)}${template.is_active===false?' (Archived)':''}</option>`).join('');select.value=state.config.templateId;renderRelationships();renderAvailableFields();renderFilters();if(state.data)preview();}catch(error){message(error.message,true);}},150);
+    }
+    let reportRealtimeRemoval=null,reportRealtimePaused=false;
+    function reportRealtimeActive(){
+      const page=currentWorkspaceView==='report_builder'?'report-builder-page':currentWorkspaceView==='custom_reports'?'custom-reports-page':null;
+      return Boolean(currentUser&&page&&document.getElementById(page)?.matches(':not(.hidden)'));
+    }
+    async function startReportRealtime(){
+      if(reportRealtimeRemoval)await reportRealtimeRemoval;
+      if(state.channel||!reportRealtimeActive())return;
+      const channel=supabaseClient.channel('delivery-shared-reports');
+      const active=()=>state.channel===channel&&reportRealtimeActive();
+      state.channel=channel;
+      const updateMetadata=()=>{if(active())refreshMetadata();};
+      channel.on('postgres_changes',{event:'*',schema:'public',table:'report_definitions'},()=>{if(active())loadSaved().catch(error=>message(error.message,true));})
+        .on('postgres_changes',{event:'*',schema:'public',table:'project_planner_templates'},updateMetadata)
+        .on('postgres_changes',{event:'*',schema:'public',table:'project_planner_milestones'},updateMetadata)
+        .subscribe(status=>{
+          if(!active())return;
+          if(status==='SUBSCRIBED'&&reportRealtimePaused){
+            reportRealtimePaused=false;
+            refreshMetadata();
+            loadSaved().catch(error=>message(error.message,true));
+          }else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')console.warn('Report realtime subscription:',status);
+        });
+    }
+    function stopReportRealtime(){
+      clearTimeout(state.refreshTimer);
+      const channel=state.channel;
+      if(!channel)return;
+      state.channel=null;
+      reportRealtimePaused=true;
+      reportRealtimeRemoval=Promise.resolve().then(()=>supabaseClient.removeChannel(channel)).then(status=>{
+        if(status!=='ok')console.warn('Report realtime unsubscribe:',status);
+      }).catch(error=>console.warn('Unable to unsubscribe from report realtime:',error)).finally(()=>{reportRealtimeRemoval=null;});
+    }
+    const reportVisibility=new MutationObserver(()=>{if(!reportRealtimeActive())stopReportRealtime();});
+    for(const id of ['report-builder-page','custom-reports-page']){
+      const page=document.getElementById(id);
+      if(page)reportVisibility.observe(page,{attributes:true,attributeFilter:['class']});
     }
     async function authorize(){
       return deliveryRequireAdmin();
@@ -28357,7 +28397,7 @@
     window.loadPlanners=async function(){const result=await priorLoadPlanners.apply(this,arguments);const next=JSON.stringify(plannerTemplates.map(row=>[row.id,row.updated_at,row.is_active]));if(next!==fingerprint){fingerprint=next;invalidate();}return result;};
     const priorLoadInitiatives=window.loadInitiativesFromSupabase;
     window.loadInitiativesFromSupabase=async function(){const result=await priorLoadInitiatives.apply(this,arguments);try{if(result!==false&&state.data&&state.config?.dataSource==='template'&&currentUser){state.data.initiatives=kpiInitiativeRows.slice();state.data.milestones=kpiMilestoneRows.slice();if(!state.busy&&root()&&['report_builder','custom_reports'].includes(currentWorkspaceView)){state.result=null;state.resultData=null;state.resultConfig=null;await metadata();renderFilters();preview();}}}catch(error){state.result=null;state.resultData=null;state.resultConfig=null;document.getElementById('report-preview')?.replaceChildren();message('Report refresh failed: '+error.message,true);}return result;};
-    supabaseClient.auth.onAuthStateChange(event=>{if(event==='SIGNED_OUT'){destroyReportChart();expandedPivotGroups.clear();state.user=null;state.data=null;state.result=null;state.saved=[];state.pages={report_builder:null,custom_reports:null};state.catalog={search:'',template:'',dateField:''};state.request++;state.openRequest++;state.metadataPromise=null;clearTimeout(state.refreshTimer);if(state.channel)supabaseClient.removeChannel(state.channel);state.channel=null;root()?.remove();const page=document.getElementById('custom-reports-page');if(page){page.querySelector('#report-catalog-table')?.replaceChildren();page.querySelector('#report-catalog-status')?.replaceChildren();}hideReportPages();}});
+    supabaseClient.auth.onAuthStateChange(event=>{if(event==='SIGNED_OUT'){stopReportRealtime();reportRealtimePaused=false;destroyReportChart();expandedPivotGroups.clear();state.user=null;state.data=null;state.result=null;state.saved=[];state.pages={report_builder:null,custom_reports:null};state.catalog={search:'',template:'',dateField:''};state.request++;state.openRequest++;state.metadataPromise=null;root()?.remove();const page=document.getElementById('custom-reports-page');if(page){page.querySelector('#report-catalog-table')?.replaceChildren();page.querySelector('#report-catalog-status')?.replaceChildren();}hideReportPages();}});
   })();
   </script>
   <script id="delivery-report-supabase-sql" type="text/plain">
